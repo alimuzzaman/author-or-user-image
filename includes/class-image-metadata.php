@@ -39,6 +39,29 @@ final class Image_Metadata {
 	}
 
 	/**
+	 * Read compatible RGB ICC profile records from an existing local image without modifying it.
+	 *
+	 * Returns an empty string for non-RGB images or legacy files that fail strict container parsing.
+	 *
+	 * @internal
+	 * @param string $path Existing local image file.
+	 * @return string Raw ICC container records, or empty string.
+	 */
+	public static function extract_rgb_icc( $path ) {
+		try {
+			$valid = Image_Processor::validate_local_image( $path, is_string( $path ) ? basename( $path ) : '' );
+			if ( is_wp_error( $valid ) ) {
+				return '';
+			}
+			$bytes = self::read( $valid['path'] );
+			$clean = self::parse( $bytes, $valid['type'] );
+			return 3 === ( $clean['channels'] ?? 3 ) && isset( $clean['icc'] ) && is_string( $clean['icc'] ) ? $clean['icc'] : '';
+		} catch ( \Throwable $error ) {
+			return '';
+		}
+	}
+
+	/**
 	 * Shared bounded processing, with the opt-out evaluated only on input staging.
 	 *
 	 * @param string $path Local file.

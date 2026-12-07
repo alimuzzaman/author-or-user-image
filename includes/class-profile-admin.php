@@ -66,6 +66,18 @@ final class Profile_Admin {
 			return;
 		}
 		wp_enqueue_style( 'zmai-admin', ZMAI_URL . 'assets/css/admin.css', array(), ZMAI_VERSION );
+		wp_enqueue_script( 'zmai-crop-picker', ZMAI_URL . 'assets/js/crop-picker.js', array(), ZMAI_VERSION, true );
+		wp_localize_script(
+			'zmai-crop-picker',
+			'zmaiCropPicker',
+			array(
+				'heading'      => __( 'Adjust square crop', 'author-or-user-image' ),
+				'instructions' => __( 'Click, drag, or use arrow keys to choose the focal point.', 'author-or-user-image' ),
+				'zoomLabel'    => __( 'Zoom', 'author-or-user-image' ),
+				'resetLabel'   => __( 'Reset to center', 'author-or-user-image' ),
+				'previewLabel' => __( 'Square preview', 'author-or-user-image' ),
+			)
+		);
 	}
 
 	/**
@@ -128,8 +140,12 @@ final class Profile_Admin {
 				<th scope="row"><label for="zmai-profile-avatar"><?php esc_html_e( 'Upload local avatar', 'author-or-user-image' ); ?></label></th>
 				<td>
 					<?php if ( $can_upload ) : ?>
-						<input id="zmai-profile-avatar" name="zmai_profile_avatar" type="file" accept="image/jpeg,image/png,image/webp" aria-describedby="zmai-profile-avatar-limits">
-						<p id="zmai-profile-avatar-limits" class="description"><?php esc_html_e( 'Choose a JPEG, PNG or static WebP up to 4096 × 4096 pixels. The limit is 8 MiB or your site’s upload limit, whichever is lower.', 'author-or-user-image' ); ?></p>
+						<input id="zmai-profile-avatar" name="zmai_profile_avatar" type="file" accept="image/jpeg,image/png,image/webp" aria-describedby="zmai-profile-avatar-limits" data-zmai-crop-input>
+						<input type="hidden" name="zmai_crop_x" value="">
+						<input type="hidden" name="zmai_crop_y" value="">
+						<input type="hidden" name="zmai_crop_zoom" value="">
+						<p id="zmai-profile-avatar-limits" class="description"><?php esc_html_e( 'Choose a JPEG, PNG or static WebP up to 4096 × 4096 pixels. The limit is 8 MiB or your site’s upload limit, whichever is lower. You can adjust the square crop after selecting an image.', 'author-or-user-image' ); ?></p>
+						<div class="zmai-crop-mount" data-zmai-crop-mount hidden></div>
 					<?php elseif ( $blocked ) : ?>
 						<p class="description"><?php esc_html_e( 'Local avatar uploads are disabled for this account.', 'author-or-user-image' ); ?></p>
 					<?php else : ?>
@@ -202,6 +218,25 @@ final class Profile_Admin {
 			}
 		}
 
+		// Validate optional crop parameters before performing any combined removal or upload.
+		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Image_Processor::parse_crop() strictly validates raw scalar coordinates without coercion.
+		$file_error = isset( $_FILES['zmai_profile_avatar'] ) && is_array( $_FILES['zmai_profile_avatar'] ) && isset( $_FILES['zmai_profile_avatar']['error'] ) && is_scalar( $_FILES['zmai_profile_avatar']['error'] ) ? (int) $_FILES['zmai_profile_avatar']['error'] : UPLOAD_ERR_NO_FILE;
+		$crop       = null;
+		if ( UPLOAD_ERR_NO_FILE !== $file_error ) {
+			$crop = Image_Processor::parse_crop(
+				// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Strictly validated by Image_Processor::parse_crop().
+				isset( $_POST['zmai_crop_x'] ) ? wp_unslash( $_POST['zmai_crop_x'] ) : null,
+				// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Strictly validated by Image_Processor::parse_crop().
+				isset( $_POST['zmai_crop_y'] ) ? wp_unslash( $_POST['zmai_crop_y'] ) : null,
+				// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Strictly validated by Image_Processor::parse_crop().
+				isset( $_POST['zmai_crop_zoom'] ) ? wp_unslash( $_POST['zmai_crop_zoom'] ) : null
+			);
+			if ( is_wp_error( $crop ) ) {
+				$this->record_wp_error( $target_id, $crop );
+				return;
+			}
+		}
+
 		if ( ! empty( $_POST['zmai_profile_remove'] ) ) {
 			$remove_result = $this->store->delete_user_avatar( $target_id );
 			if ( is_wp_error( $remove_result ) ) {
@@ -210,15 +245,13 @@ final class Profile_Admin {
 			}
 		}
 
-		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Only inspects PHP upload error status before Image_Store validates provenance and file bytes.
-		$file_error = isset( $_FILES['zmai_profile_avatar'] ) && is_array( $_FILES['zmai_profile_avatar'] ) && isset( $_FILES['zmai_profile_avatar']['error'] ) && is_scalar( $_FILES['zmai_profile_avatar']['error'] ) ? (int) $_FILES['zmai_profile_avatar']['error'] : UPLOAD_ERR_NO_FILE;
 		if ( UPLOAD_ERR_NO_FILE !== $file_error ) {
 			$by_admin = ! $is_self && $can_admin_edit;
 			if ( ! $by_admin && ! $this->policy->can_upload( $target_id ) ) {
 				$this->record_error( $target_id, 'zmai_blocked', Admin::upload_error_message( 'zmai_blocked' ) );
 				return;
 			}
-			$upload_result = $this->store->save_upload( 'zmai_profile_avatar', $target_id, $by_admin );
+			$upload_result = $this->store->save_upload( 'zmai_profile_avatar', $target_id, $by_admin, $crop );
 			if ( is_wp_error( $upload_result ) ) {
 				$this->record_wp_error( $target_id, $upload_result );
 			}

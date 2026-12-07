@@ -581,6 +581,19 @@ final class Migration {
 	 * Incomplete pages must advance and retry in a subsequent bounded sweep.
 	 */
 	private function migrate_legacy_images() {
+		$legacy_dir = $this->store->get_legacy_directory_path();
+		clearstatcache( true, $legacy_dir );
+		if ( ! file_exists( $legacy_dir ) ) {
+			if ( $this->store->read_value( 0, '', Image_Store::MIGRATION_RETRY_OPTION ) ) {
+				if ( is_wp_error( $this->store->write_value( 0, '', Image_Store::MIGRATION_OPTION, 0 ) ) ) {
+					return false;
+				}
+				$this->store->write_value( 0, '', Image_Store::MIGRATION_RETRY_OPTION, null );
+				return false;
+			}
+			return true;
+		}
+
 		$complete     = true;
 		$default_path = $this->store->get_legacy_default_path();
 		if ( ! $this->store->get_default_attachment_id() && $default_path && is_file( $default_path ) ) {
@@ -666,7 +679,7 @@ final class Migration {
 					return false;
 				}
 				$file = array(
-					'name'     => $user_id ? 'user-avatar-' . $user_id . '.jpg' : 'default-user-avatar.jpg',
+					'name'     => 'zmai-legacy-' . wp_generate_uuid4() . '.jpg',
 					'tmp_name' => $temporary,
 				);
 				try {
@@ -682,9 +695,17 @@ final class Migration {
 						return $clean;
 					}
 					$owner = $this->store->owner_name( $user_id );
-					$id    = Image_Processor::with_unique_filename_file_list(
-						static function () use ( $file, $owner ) {
-							return media_handle_sideload( $file, 0, null, array( 'meta_input' => array( Image_Store::ATTACHMENT_OWNER_META => $owner ) ) );
+					$id    = $this->store->stage_media_call(
+						static function () use ( $file, $owner, $user_id ) {
+							return media_handle_sideload(
+								$file,
+								0,
+								null,
+								array(
+									'post_author' => (int) $user_id,
+									'meta_input'  => array( Image_Store::ATTACHMENT_OWNER_META => $owner ),
+								)
+							);
 						}
 					);
 				} finally {
@@ -693,20 +714,19 @@ final class Migration {
 				if ( is_wp_error( $id ) ) {
 					return false;
 				}
-				if ( ! wp_attachment_is_image( $id ) || ! $this->store->owns_attachment( $id, $user_id ) ) {
+				$ready = ( 'image/jpeg' === $clean['type'] && ! function_exists( 'exif_read_data' ) )
+					? $this->store->sanitize_attachment_files( $id, $user_id, $clean )
+					: $this->store->prepare_migrated_attachment( $id, $user_id, $clean['type'], $clean );
+				if ( is_wp_error( $ready ) ) {
 					$cleanup = $this->store->delete_attachment_checked( $id );
-					return is_wp_error( $cleanup ) ? $cleanup : false;
-				}
-				$privacy = $this->store->sanitize_attachment_files( $id, $user_id, $clean );
-				if ( is_wp_error( $privacy ) ) {
-					$cleanup = $this->store->delete_attachment_checked( $id );
-					return is_wp_error( $cleanup ) ? $cleanup : $privacy;
+					return is_wp_error( $cleanup ) ? $cleanup : $ready;
 				}
 				$written = $this->store->write_value( $user_id, Image_Store::MIGRATED_USER_META, Image_Store::MIGRATED_DEFAULT_OPTION, $id );
 				if ( is_wp_error( $written ) ) {
 					$cleanup = $this->store->delete_attachment_checked( $id );
 					return is_wp_error( $cleanup ) ? $cleanup : $written;
 				}
+				Image_Store::reset_request_cache();
 				return $this->store->cleanup_owned( $user_id, $id );
 			}
 		);

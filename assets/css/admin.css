@@ -135,3 +135,163 @@
 		gap: 12px;
 	}
 }
+
+.zmai-status-badge {
+	display: inline-block;
+	padding: 2px 8px;
+	border-radius: 3px;
+	font-size: 12px;
+	font-weight: 600;
+	line-height: 1.5;
+}
+
+.zmai-status-local {
+	background: #edfaef;
+	color: #0a5c1a;
+}
+
+.zmai-status-blocked {
+	background: #fcf0f1;
+	color: #8a1f28;
+}
+
+.zmai-status-role {
+	background: #f0f6fc;
+	color: #135e96;
+}
+
+.zmai-status-none {
+	color: #646970;
+}
+
+.zmai-role-defaults-list {
+	display: grid;
+	gap: 16px;
+}
+
+.zmai-role-default-row {
+	padding: 12px 0;
+	border-top: 1px solid #dcdcde;
+}
+
+.zmai-role-default-row:first-child {
+	padding-top: 0;
+	border-top: 0;
+}
+
+.zmai-role-default-row h3 {
+	margin: 0 0 8px;
+	font-size: 14px;
+}
+
+.zmai-crop-mount[hidden] {
+	display: none;
+}
+
+.zmai-crop-mount {
+	margin-top: 12px;
+	padding: 12px;
+	border: 1px solid #c3c4c7;
+	border-radius: 4px;
+	background: #f6f7f7;
+	max-width: 520px;
+}
+
+.zmai-crop-heading {
+	margin: 0 0 4px;
+	font-weight: 600;
+}
+
+.zmai-crop-layout {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: flex-start;
+	gap: 16px;
+	margin-top: 10px;
+}
+
+.zmai-crop-stage {
+	position: relative;
+	display: inline-block;
+	max-width: 240px;
+	max-height: 240px;
+	overflow: hidden;
+	cursor: crosshair;
+	touch-action: none;
+	user-select: none;
+	background: #1d2327;
+	border-radius: 3px;
+}
+
+.zmai-crop-stage:focus-visible {
+	outline: 2px solid #2271b1;
+	outline-offset: 2px;
+}
+
+.zmai-crop-source {
+	display: block;
+	max-width: 240px;
+	max-height: 240px;
+	width: auto;
+	height: auto;
+	opacity: 0.55;
+}
+
+.zmai-crop-frame {
+	position: absolute;
+	box-sizing: border-box;
+	border: 2px solid #ffffff;
+	box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.45);
+	pointer-events: none;
+}
+
+.zmai-crop-reticle {
+	position: absolute;
+	top: 50%;
+	left: 50%;
+	width: 10px;
+	height: 10px;
+	transform: translate(-50%, -50%);
+	border: 2px solid #ffffff;
+	border-radius: 50%;
+	box-shadow: 0 0 2px rgba(0, 0, 0, 0.8);
+}
+
+.zmai-crop-side {
+	display: grid;
+	gap: 8px;
+	min-width: 140px;
+}
+
+.zmai-crop-preview-label {
+	font-size: 12px;
+	font-weight: 600;
+}
+
+.zmai-crop-thumb {
+	position: relative;
+	width: 80px;
+	height: 80px;
+	overflow: hidden;
+	border: 1px solid #8c8f94;
+	border-radius: 4px;
+	background: #ffffff;
+}
+
+.zmai-crop-thumb-img {
+	position: absolute;
+	max-width: none;
+	max-height: none;
+}
+
+.zmai-crop-controls {
+	display: grid;
+	gap: 8px;
+}
+
+.zmai-crop-zoom-label {
+	display: grid;
+	gap: 4px;
+	font-size: 12px;
+	font-weight: 600;
+}

@@ -4,7 +4,7 @@ Tags: local avatar, profile picture, gravatar alternative
 Requires at least: 6.6
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 3.2.0
+Stable tag: 3.3.0
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -16,15 +16,17 @@ Author or User Image lets registered users upload an image that WordPress uses a
 
 Features include:
 
-* Self-service avatar upload and removal for registered users (`Users > Author or User Image` and standard WordPress Profile / Edit User screens).
-* An Avatar upload block and `[author_or_user_image_upload]` shortcode with configurable preview visibility, preview size, alignment, and labels for signed-in visitors.
+* Self-service avatar upload and removal for registered users (`Users > Author or User Image`, standard WordPress Profile / Edit User screens, and front-end block/shortcode), with an interactive focal-point and zoom square crop picker.
+* An Avatar upload block with live block editor preview and `[author_or_user_image_upload]` shortcode with configurable preview visibility, preview size, alignment, and labels for signed-in visitors.
 * An upload setting that allows all users who can read, or only selected roles, on each site.
-* Center-square avatars for new uploads, with the original image kept uncropped.
-* An optional default avatar for registered users without a personal image.
+* High-DPI 1× and 2× square renditions for new uploads and regenerations (`wp zmai regenerate`), without generating avatar crops for unrelated Media Library uploads.
+* Optional default avatars per user role and a site-wide default avatar.
+* Optional local-only mode that never calls Gravatar, serving role/site defaults, a bundled neutral silhouette SVG, or local initials avatars derived from public display names.
+* Plugin-owned avatar attachments hidden from the Media Library by default (customizable with `zmai_show_avatars_in_media_library`).
+* Core Users list (`users.php`) Local Avatar status column and administrator filter views (`Has local avatar`, `Avatar blocked`).
 * Administrator controls to manage or block individual users on Edit User and `Users > Avatar Management`, plus read-only lifecycle lock diagnostics under Settings.
-* A WordPress REST API (`author-or-user-image/v1`) for authenticated avatar, block-list, bulk, and settings management.
+* A WordPress REST API (`author-or-user-image/v1`) for authenticated avatar, role-default, block-list, bulk, and settings management.
 * An importer for avatars from Simple Local Avatars, One User Avatar, WP User Avatar, WP User Avatars, and User Profile Picture / Metronet, available in admin and via WP-CLI (`wp zmai import`).
-* Media Library storage and WordPress-generated image sizes.
 * Personal-data export and erasure integration.
 * Upgrade migration for images and blocked-user settings created by older versions.
 
@@ -106,9 +108,15 @@ The plugin accepts JPEG, PNG, and static WebP images. GIF, SVG, AVIF, APNG, and 
 
 = How are new avatars cropped? =
 
-Each new upload and competitor import gets a square rendition, cropped from the center to the avatar size set in the settings. The sanitized original image is kept uncropped.
+Each new upload, role default, legacy migration, and competitor import generates verified 1× and 2× high-DPI square renditions (without upscaling, 2× capped at 1024px) while keeping the sanitized original uncropped. Unrelated Media Library uploads never receive avatar crops.
 
-Center cropping can cut off a face near an edge, so upload a square or centered photo for the best result. A small image may be enlarged for display, which can look soft.
+On the Profile screen, `Users > Author or User Image`, and the front-end upload form, selecting an image opens an interactive focal-point and zoom crop picker so you can frame faces cleanly. Forms work without JavaScript and default to center cropping. Run `wp zmai regenerate` via WP-CLI to rebuild existing squares after changing the configured avatar size (each avatar's saved crop is preserved).
+
+Plugin-owned avatar attachments are hidden from the Media Library Grid, List, and REST collections by default. To display them to authorized Media Library users, return `true` from the `zmai_show_avatars_in_media_library` filter. Note that WordPress's Media Library list-view summary counts query the database directly and may still include hidden attachments.
+
+= Can I disable Gravatar completely? =
+
+Yes. Under **Users > Avatar Management > Settings**, enable **Local-only mode** and choose either **Local silhouette** (role/site default or bundled local silhouette SVG) or **Local initials** (role/site default or local SVG initials derived strictly from public display names). When enabled, no avatar requests are sent to Gravatar. Sites that block unauthenticated REST API routes should allowlist `author-or-user-image/v1/initials` or choose **Local silhouette**.
 
 = Are media-offload setups supported? =
 
@@ -169,6 +177,10 @@ The importer does not migrate source settings or ratings, sync avatars across a 
 
 == Upgrade Notice ==
 
+= 3.3.0 =
+
+Stops generating avatar crops on unrelated uploads, adds crisp 2× retina avatar renditions, hides avatar attachments from the Media Library by default, adds local-only Gravatar-free mode, interactive focal-point/zoom cropping, per-role defaults, core Users list status column/views, live block editor preview, and `wp zmai regenerate`.
+
 = 3.2.0 =
 
 Adds Profile and Edit User screen avatar management, REST API (`author-or-user-image/v1`), configurable Avatar upload block/shortcode display attributes, WP-CLI importer and lock recovery commands, and read-only lock diagnostics.
@@ -186,6 +198,20 @@ Fixes privacy erasure and avatar cleanup during user deletion. Release metadata 
 Major security and standards rewrite. Existing settings and legacy JPG avatars are migrated automatically and remain available as fallbacks.
 
 == Changelog ==
+
+= 3.3.0 =
+
+* Stopped registering `zmai-avatar` globally so unrelated site uploads and `wp media regenerate` no longer create avatar crops, and suppressed unused theme subsizes on avatar uploads.
+* Added 2× high-DPI square avatar renditions (`zmai-avatar-2x`, single-decode generation) so retina displays and large author boxes render sharply without falling back to uncropped rectangles.
+* Memoized legacy `uploads/author-image` directory absence and file mtimes per request and short-circuited legacy user pagination when the legacy folder is absent.
+* Hid plugin-owned avatar attachments (`_zmai_avatar_owner`) from the Media Library Grid, List, and `/wp/v2/media` collections by default, with a `zmai_show_avatars_in_media_library` filter for authorized Media Library users.
+* Added `wp zmai regenerate` WP-CLI command (`--user-ids`, `--default-only`, `--role`, `--force`, `--dry-run`, `--format`) with safe metadata-before-delete cleanup and shared-file protection.
+* Added a **Local Avatar** status column and administrator filter views (`Has local avatar`, `Avatar blocked`) to the core Users list (`users.php`).
+* Extended early front-end no-cache detection to inspect synced patterns (`core/block`) with branch-local cycle protection and fail-safe scan budgets.
+* Added **Local-only mode** (`off`, `default`, `initials`) to prevent all Gravatar requests, serving role/site defaults, a bundled neutral silhouette SVG, or local SVG initials derived strictly from public display names.
+* Added an interactive, progressively enhanced focal-point and zoom square crop picker on Profile, Edit User, `Users > Author or User Image`, the front-end block/shortcode, and REST upload endpoints.
+* Added per-role default avatars (`Users > Author or User Image`, REST `/role-defaults`, and `wp zmai regenerate --role`), with multisite-safe role resolution and explicit `post_author=0` protection.
+* Added live editor preview (`ServerSideRender` + signed-in/logged-out preview toggle) to the Avatar upload block with inert preview markup in REST requests.
 
 = 3.2.0 =
 

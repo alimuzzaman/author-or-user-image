@@ -46,6 +46,13 @@ final class Plugin {
 	private $cleanup;
 
 	/**
+	 * Local-only fallback service.
+	 *
+	 * @var Local_Fallback
+	 */
+	private $fallback;
+
+	/**
 	 * Return the plugin instance.
 	 *
 	 * @return Plugin
@@ -65,7 +72,6 @@ final class Plugin {
 	 */
 	public static function activate() {
 		$store = new Image_Store();
-		$store->register_image_size();
 		( new Migration( $store ) )->maybe_migrate();
 	}
 
@@ -76,9 +82,13 @@ final class Plugin {
 		$this->store     = new Image_Store();
 		$this->migration = new Migration( $this->store );
 		$this->cleanup   = new User_Cleanup( $this->store );
+		$this->fallback  = new Local_Fallback( $this->store );
 
-		add_action( 'init', array( $this->store, 'register_image_size' ) );
 		add_filter( 'pre_get_avatar_data', array( $this, 'filter_avatar_data' ), 10, 2 );
+		add_filter( 'get_avatar_url', array( $this, 'enforce_local_only_url' ), PHP_INT_MAX, 3 );
+		add_filter( 'ajax_query_attachments_args', array( $this, 'filter_ajax_media_library' ) );
+		add_action( 'pre_get_posts', array( $this, 'filter_list_media_library' ) );
+		add_filter( 'rest_attachment_query', array( $this, 'filter_rest_media_library' ), 10, 2 );
 		add_action( 'delete_user', array( $this, 'delete_user_data' ) );
 		add_action( 'wpmu_delete_user', array( $this, 'delete_network_user_data' ) );
 		add_action( 'deleted_user', array( $this, 'finish_user_deletion' ) );
@@ -103,6 +113,102 @@ final class Plugin {
 	}
 
 	/**
+	 * Hide plugin-owned avatar attachments from the Media Library Grid and Media Modal by default.
+	 *
+	 * @param array $query WP_Query arguments.
+	 * @return array
+	 */
+	public function filter_ajax_media_library( $query ) {
+		if ( ! is_array( $query ) || ! $this->should_hide_media_library_avatars() ) {
+			return $query;
+		}
+		$query['meta_query'] = self::merge_hide_avatars_meta_query( $query['meta_query'] ?? array() ); // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- Media Library exclusion of plugin-owned avatar attachments.
+		return $query;
+	}
+
+	/**
+	 * Hide plugin-owned avatar attachments from the Media Library List screen (upload.php) by default.
+	 *
+	 * @param \WP_Query $query Current query instance.
+	 * @return void
+	 */
+	public function filter_list_media_library( $query ) {
+		if ( ! $query instanceof \WP_Query || ! is_admin() || ! $query->is_main_query() || $query->get( 'zmai_include_avatars' ) ) {
+			return;
+		}
+		$screen    = function_exists( 'get_current_screen' ) ? get_current_screen() : null;
+		$is_upload = ( $screen && 'upload' === $screen->id ) || ( isset( $GLOBALS['pagenow'] ) && 'upload.php' === $GLOBALS['pagenow'] && 'attachment' === $query->get( 'post_type' ) );
+		if ( ! $is_upload || ! $this->should_hide_media_library_avatars() ) {
+			return;
+		}
+		$query->set( 'meta_query', self::merge_hide_avatars_meta_query( $query->get( 'meta_query' ) ) );
+	}
+
+	/**
+	 * Hide plugin-owned avatar attachments from /wp/v2/media collection listings.
+	 *
+	 * Always hides avatar attachments from unauthenticated or non-upload_files callers
+	 * (preventing anonymous user-ID enumeration via attachment titles) unless explicit
+	 * attachment IDs were requested via `include`.
+	 *
+	 * @param array            $args    WP_Query arguments.
+	 * @param \WP_REST_Request $request Incoming REST request.
+	 * @return array
+	 */
+	public function filter_rest_media_library( $args, $request ) {
+		if ( ! is_array( $args ) ) {
+			return $args;
+		}
+		if ( $request instanceof \WP_REST_Request ) {
+			$include = $request->get_param( 'include' );
+			if ( ! empty( $include ) ) {
+				return $args;
+			}
+		}
+		$can_upload = current_user_can( 'upload_files' );
+		if ( $can_upload && ! $this->should_hide_media_library_avatars() ) {
+			return $args;
+		}
+		$args['meta_query'] = self::merge_hide_avatars_meta_query( $args['meta_query'] ?? array() ); // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- REST Media collection exclusion of plugin-owned avatar attachments.
+		return $args;
+	}
+
+	/**
+	 * Whether plugin-owned avatar attachments should be hidden from the Media Library.
+	 *
+	 * @return bool
+	 */
+	private function should_hide_media_library_avatars() {
+		/**
+		 * Filter whether plugin-owned avatar attachments appear in the WordPress Media Library.
+		 *
+		 * @param bool $show Whether to display avatar attachments in the Media Library. Default false.
+		 */
+		return ! apply_filters( 'zmai_show_avatars_in_media_library', false );
+	}
+
+	/**
+	 * Non-destructively wrap an existing meta_query with an AND exclusion for _zmai_avatar_owner.
+	 *
+	 * @param mixed $existing Existing meta_query value.
+	 * @return array
+	 */
+	public static function merge_hide_avatars_meta_query( $existing ) {
+		$exclude = array(
+			'key'     => Image_Store::ATTACHMENT_OWNER_META,
+			'compare' => 'NOT EXISTS',
+		);
+		if ( ! is_array( $existing ) || ! $existing ) {
+			return array( $exclude );
+		}
+		return array(
+			'relation' => 'AND',
+			$existing,
+			$exclude,
+		);
+	}
+
+	/**
 	 * Upgrade legacy data only from an authorized admin request.
 	 *
 	 * @return void
@@ -121,9 +227,7 @@ final class Plugin {
 	 * @return array
 	 */
 	public function filter_avatar_data( $args, $id_or_email ) {
-		if ( ! empty( $args['force_default'] ) ) {
-			return $args;
-		}
+		$local_only = $this->fallback->is_enabled();
 
 		// This early filter must preserve core's exclusions for comment types.
 		if ( is_object( $id_or_email ) && isset( $id_or_email->comment_ID ) ) {
@@ -134,19 +238,64 @@ final class Plugin {
 			}
 		}
 
-		$user = $this->resolve_user( $id_or_email );
-		if ( ! $user || $this->store->is_blocked( $user->ID ) ) {
+		$size = isset( $args['size'] ) ? min( 1024, max( 16, absint( $args['size'] ) ) ) : 96;
+
+		if ( ! empty( $args['force_default'] ) ) {
+			if ( ! $local_only ) {
+				return $args;
+			}
+			$args['url']          = $this->fallback->get_silhouette_url();
+			$args['found_avatar'] = false;
 			return $args;
 		}
 
-		$size = isset( $args['size'] ) ? min( 1024, max( 16, absint( $args['size'] ) ) ) : 96;
-		$url  = $this->store->get_url( $user->ID, $size );
-		if ( $url ) {
-			$args['url']          = $url;
-			$args['found_avatar'] = true;
+		$user    = $this->resolve_user( $id_or_email );
+		$blocked = $user && $this->store->is_blocked( $user->ID );
+		if ( $user && ! $blocked ) {
+			$url = $this->store->get_url( $user->ID, $size, true );
+			if ( $url ) {
+				$args['url']          = $url;
+				$args['found_avatar'] = true;
+				return $args;
+			}
 		}
 
+		if ( ! $local_only ) {
+			return $args;
+		}
+
+		// Local-only mode: guests can use the site default; blocked users skip personal uploads.
+		if ( ! $user ) {
+			$default_url = $this->store->get_url( 0, $size, true );
+			if ( $default_url ) {
+				$args['url']          = $default_url;
+				$args['found_avatar'] = true;
+				return $args;
+			}
+		}
+
+		$args['url']          = $this->fallback->get_fallback_url( $id_or_email, $blocked ? false : $user, is_array( $args ) ? $args : array() );
+		$args['found_avatar'] = false;
 		return $args;
+	}
+
+	/**
+	 * Late safety net: when local-only mode is active, replace any remaining Gravatar URL.
+	 *
+	 * @param string $url         Resolved avatar URL.
+	 * @param mixed  $id_or_email Avatar identifier.
+	 * @param array  $args        Avatar arguments.
+	 * @return string
+	 */
+	public function enforce_local_only_url( $url, $id_or_email, $args ) {
+		if ( ! $this->fallback->is_enabled() || ! Local_Fallback::is_gravatar_url( $url ) ) {
+			return $url;
+		}
+		$user = $this->resolve_user( $id_or_email );
+		if ( $user && $this->store->is_blocked( $user->ID ) ) {
+			$user = false;
+		}
+		return $this->fallback->get_fallback_url( $id_or_email, $user, is_array( $args ) ? $args : array() );
 	}
 
 	/**

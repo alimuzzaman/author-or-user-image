@@ -140,6 +140,7 @@ final class User_Cleanup {
 			if ( ! is_wp_error( $result ) && $path && is_file( $path ) ) {
 				wp_delete_file( $path );
 				clearstatcache( true, $path );
+				Image_Store::reset_request_cache();
 				if ( is_file( $path ) ) {
 					$result = $this->store->storage_error();
 				}

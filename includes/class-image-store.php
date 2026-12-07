@@ -29,6 +29,9 @@ final class Image_Store {
 	const ATTACHMENT_OWNER_META   = '_zmai_avatar_owner';
 	const UPLOAD_RATE_META        = '_zmai_avatar_upload_rate';
 	const SQUARE_VERSION_META     = '_zmai_avatar_square_version';
+	const CROP_META               = '_zmai_avatar_crop';
+	const ROLE_DEFAULTS_OPTION    = 'zmai_role_default_avatars';
+	const ROLES_LOCK              = 'zmai_avatar_lock_roles';
 
 	/**
 	 * Site-scoped lifecycle mutex.
@@ -43,6 +46,20 @@ final class Image_Store {
 	 * @var array
 	 */
 	private static $attachment_urls = array();
+
+	/**
+	 * Per-request memo of whether the legacy upload directory exists.
+	 *
+	 * @var array<string,bool>
+	 */
+	private static $legacy_dir_cache = array();
+
+	/**
+	 * Bounded per-request memo of legacy file modification times (int) or absence (false).
+	 *
+	 * @var array<string,int|false>
+	 */
+	private static $legacy_file_cache = array();
 
 	/**
 	 * Lifecycle mutex shared with cleanup and migration.
@@ -105,33 +122,57 @@ final class Image_Store {
 	}
 
 	/**
-	 * Register the custom image size before attachments are generated.
+	 * Reset in-request URL and legacy filesystem caches.
+	 *
+	 * @internal
+	 * @return void
+	 */
+	public static function reset_request_cache() {
+		self::$attachment_urls   = array();
+		self::$legacy_dir_cache  = array();
+		self::$legacy_file_cache = array();
+	}
+
+	/**
+	 * Retain backward-compatible method signature without registering a global site-wide image size.
+	 *
+	 * Avatar squares (1x and 2x) are generated explicitly for plugin-owned avatar attachments
+	 * in prepare_owned_attachment() so unrelated Media Library uploads never receive avatar crops.
 	 *
 	 * @return void
 	 */
 	public function register_image_size() {
-		$size = $this->get_size();
-		add_image_size( 'zmai-avatar', $size, $size, true );
+		// Intentionally a no-op since 3.3.0; avatars generate verified squares directly.
 	}
 
 	/**
 	 * Store an uploaded image for a user or as the site default.
 	 *
-	 * @param string $field    File input name.
-	 * @param int    $user_id  User ID, or zero for the default avatar.
-	 * @param bool   $by_admin Optional. Whether an authorized administrator is uploading for another user.
+	 * @param string                                 $field    File input name.
+	 * @param int                                    $user_id  User ID, or zero for the default avatar.
+	 * @param bool                                   $by_admin Optional. Whether an authorized administrator is uploading for another user.
+	 * @param array{x:float,y:float,zoom:float}|null $crop     Optional validated focal-point and zoom descriptor.
 	 * @return int|WP_Error Attachment ID, or busy/storage/cleanup error; errors never mean success.
 	 */
-	public function save_upload( $field, $user_id = 0, $by_admin = false ) {
+	public function save_upload( $field, $user_id = 0, $by_admin = false, $crop = null ) {
 		if ( ! is_string( $field ) || ! is_scalar( $user_id ) ) {
 			return $this->storage_error();
+		}
+		if ( null !== $crop ) {
+			if ( ! is_array( $crop ) || ! isset( $crop['x'], $crop['y'], $crop['zoom'] ) ) {
+				return new WP_Error( 'zmai_invalid_crop', __( 'Choose a valid crop focal point and zoom level.', 'author-or-user-image' ) );
+			}
+			$crop = Image_Processor::parse_crop( $crop['x'], $crop['y'], $crop['zoom'] );
+			if ( is_wp_error( $crop ) ) {
+				return $crop;
+			}
 		}
 		$field    = sanitize_key( $field );
 		$user_id  = absint( $user_id );
 		$by_admin = (bool) $by_admin;
 		return $this->with_owner_lock(
 			$user_id,
-			function () use ( $field, $user_id, $by_admin ) {
+			function () use ( $field, $user_id, $by_admin, $crop ) {
 				$policy = new Upload_Policy( $this );
 				if ( 0 === $user_id ) {
 					if ( ! current_user_can( 'manage_options' ) ) {
@@ -200,17 +241,21 @@ final class Image_Store {
 				// phpcs:ignore WordPress.Security.NonceVerification.Missing -- The authenticated handler checks its nonce; core needs the checked staging size.
 				$_FILES[ $field ]['size'] = $validated['filesize'];
 				$this->load_media_api();
-				$this->register_image_size();
 				$this->lock->mark_mutation();
+				$meta_input = array( self::ATTACHMENT_OWNER_META => $this->owner_name( $user_id ) );
+				if ( null !== $crop ) {
+					$meta_input[ self::CROP_META ] = $crop;
+				}
 				$attachment_id = $this->stage_media(
-					function () use ( $field, $user_id ) {
+					function () use ( $field, $user_id, $meta_input ) {
 						return media_handle_upload(
 							$field,
 							0,
 							array(
 								/* translators: %d: numeric WordPress user ID. */
-								'post_title' => $user_id ? sprintf( __( 'Avatar for user %d', 'author-or-user-image' ), $user_id ) : __( 'Default user avatar', 'author-or-user-image' ),
-								'meta_input' => array( self::ATTACHMENT_OWNER_META => $this->owner_name( $user_id ) ),
+								'post_title'  => $user_id ? sprintf( __( 'Avatar for user %d', 'author-or-user-image' ), $user_id ) : __( 'Default user avatar', 'author-or-user-image' ),
+								'post_author' => $user_id,
+								'meta_input'  => $meta_input,
 							),
 							array(
 								'test_form'                => false,
@@ -224,7 +269,7 @@ final class Image_Store {
 				if ( is_wp_error( $attachment_id ) ) {
 					return $attachment_id;
 				}
-				$ready = $this->prepare_attachment( $attachment_id, $user_id, $validated['type'], $validated );
+				$ready = $this->prepare_attachment( $attachment_id, $user_id, $validated['type'], $validated, $crop );
 				if ( ! is_wp_error( $ready ) ) {
 					if ( 0 === $user_id ) {
 						if ( ! current_user_can( 'manage_options' ) ) {
@@ -307,6 +352,19 @@ final class Image_Store {
 
 	/**
 	 * Journal this core media call before it can fail to return its attachment ID.
+	 * Pin its validated format, suppress unrelated core/theme subsizes, and reconcile failed staging.
+	 *
+	 * @internal
+	 * @param callable $callback Core upload or sideload operation.
+	 * @return mixed
+	 * @throws \Throwable When database state or the staged file cannot be reconciled.
+	 */
+	public function stage_media_call( $callback ) {
+		return $this->stage_media( $callback );
+	}
+
+	/**
+	 * Journal this core media call before it can fail to return its attachment ID.
 	 * Pin its validated format and reconcile failed staging before releasing locks.
 	 *
 	 * @param callable $callback Core upload or sideload operation.
@@ -323,8 +381,11 @@ final class Image_Store {
 		$pin_format    = static function () {
 			return array();
 		};
+		$no_subsizes   = static function () {
+			return array();
+		};
 		$remember_file = static function ( $upload ) use ( &$stage ) {
-			if ( is_array( $upload ) && ! empty( $upload['file'] ) && ! empty( $upload['url'] ) && preg_match( '/^zmai-(upload|import)-[a-f0-9-]+\./D', basename( $upload['file'] ) ) ) {
+			if ( is_array( $upload ) && ! empty( $upload['file'] ) && ! empty( $upload['url'] ) && preg_match( '/^zmai-(upload|import|legacy|role)-[a-f0-9-]+\./D', basename( $upload['file'] ) ) ) {
 				$stage['file'] = $upload['file'];
 				$stage['url']  = $upload['url'];
 			}
@@ -337,6 +398,7 @@ final class Image_Store {
 			}
 		};
 		add_filter( 'image_editor_output_format', $pin_format, PHP_INT_MAX );
+		add_filter( 'intermediate_image_sizes_advanced', $no_subsizes, PHP_INT_MAX );
 		add_filter( 'wp_handle_upload', $remember_file, -99999 );
 		add_action( 'add_attachment', $remember_id, -99999 );
 		try {
@@ -348,6 +410,7 @@ final class Image_Store {
 			$result = $this->storage_error();
 		} finally {
 			remove_filter( 'image_editor_output_format', $pin_format, PHP_INT_MAX );
+			remove_filter( 'intermediate_image_sizes_advanced', $no_subsizes, PHP_INT_MAX );
 			remove_filter( 'wp_handle_upload', $remember_file, -99999 );
 			remove_action( 'add_attachment', $remember_id, -99999 );
 		}
@@ -468,7 +531,6 @@ final class Image_Store {
 						if ( is_wp_error( $copy ) ) {
 							return $copy;
 						}
-						$this->register_image_size();
 						return $this->stage_media(
 							function () use ( $copy, $temporary, $user_id ) {
 								return media_handle_sideload(
@@ -478,7 +540,10 @@ final class Image_Store {
 									),
 									0,
 									null,
-									array( 'meta_input' => array( self::ATTACHMENT_OWNER_META => $this->owner_name( $user_id ) ) )
+									array(
+										'post_author' => $user_id,
+										'meta_input'  => array( self::ATTACHMENT_OWNER_META => $this->owner_name( $user_id ) ),
+									)
 								);
 							}
 						);
@@ -611,26 +676,55 @@ final class Image_Store {
 	}
 
 	/**
+	 * Confirm square file inventory and metadata for a legacy-migrated attachment.
+	 *
+	 * @internal
+	 * @param int    $id      Staged attachment ID.
+	 * @param int    $user_id Owner, zero for default.
+	 * @param string $mime    Validated input MIME.
+	 * @param array  $input   Incoming privacy decision and compatible color data.
+	 * @return true|WP_Error
+	 */
+	public function prepare_migrated_attachment( $id, $user_id, $mime, array $input ) {
+		return $this->prepare_attachment( $id, $user_id, $mime, $input, null );
+	}
+
+	/**
 	 * Confirm square file inventory and metadata before publishing either mapping.
 	 *
-	 * @param int    $id Staged attachment ID.
-	 * @param int    $user_id Owner, zero for default.
-	 * @param string $mime Validated input MIME; format conversion is not permitted.
-	 * @param array  $input Incoming privacy decision and compatible color data.
+	 * @param int                                    $id      Staged attachment ID.
+	 * @param int                                    $user_id Owner, zero for default.
+	 * @param string                                 $mime    Validated input MIME; format conversion is not permitted.
+	 * @param array                                  $input   Incoming privacy decision and compatible color data.
+	 * @param array{x:float,y:float,zoom:float}|null $crop    Optional validated focal-point and zoom descriptor.
 	 * @return true|WP_Error
 	 * @throws \Throwable When a metadata operation reports a database failure.
 	 */
-	private function prepare_attachment( $id, $user_id, $mime, array $input ) {
+	private function prepare_attachment( $id, $user_id, $mime, array $input, $crop = null ) {
+		return $this->prepare_owned_attachment( $id, $this->owner_name( $user_id ), $mime, $input, $crop );
+	}
+
+	/**
+	 * Confirm 1x and optional 2x square file inventory and metadata for an owned attachment.
+	 *
+	 * @param int                                    $id         Staged attachment ID.
+	 * @param string                                 $owner_name Exact _zmai_avatar_owner marker.
+	 * @param string                                 $mime       Validated input MIME; format conversion is not permitted.
+	 * @param array                                  $input      Incoming privacy decision and compatible color data.
+	 * @param array{x:float,y:float,zoom:float}|null $crop       Optional validated focal-point and zoom descriptor.
+	 * @return true|WP_Error
+	 * @throws \Throwable When a metadata operation reports a database failure.
+	 */
+	private function prepare_owned_attachment( $id, $owner_name, $mime, array $input, $crop = null ) {
 		global $wpdb;
-		if ( ! wp_attachment_is_image( $id ) || ! $this->owns_attachment( $id, $user_id ) ) {
+		if ( ! wp_attachment_is_image( $id ) || ! $this->owns_attachment_by_owner( $id, $owner_name ) ) {
 			return $this->storage_error();
 		}
 		$file = get_attached_file( $id, true );
 		if ( ! $this->is_uploads_file( $file ) ) {
 			return $this->storage_error();
 		}
-		$processor = new Image_Processor();
-		$original  = $processor->validate_local_image( $file, basename( $file ) );
+		$original = Image_Processor::validate_local_image( $file, basename( $file ) );
 		if ( is_wp_error( $original ) ) {
 			return $original;
 		}
@@ -641,11 +735,27 @@ final class Image_Store {
 		if ( ! is_array( $meta ) || empty( $meta['file'] ) ) {
 			return $this->storage_error();
 		}
-		$target = min( $this->get_size(), $original['width'], $original['height'] );
-		$square = isset( $meta['sizes']['zmai-avatar'] ) ? $meta['sizes']['zmai-avatar'] : null;
-		if ( ! $this->valid_square( $file, $square, $target, $original['type'] ) ) {
+		if ( ! isset( $meta['sizes'] ) || ! is_array( $meta['sizes'] ) ) {
+			$meta['sizes'] = array();
+		}
+		$box        = Image_Processor::compute_crop_box( $original['width'], $original['height'], $crop );
+		$configured = $this->get_size();
+		$target_1x  = min( $configured, $box['side'] );
+		$target_2x  = min( min( 1024, $configured * 2 ), $box['side'] );
+		$need_2x    = $target_2x > $target_1x;
+		$square_1x  = isset( $meta['sizes']['zmai-avatar'] ) ? $meta['sizes']['zmai-avatar'] : null;
+		$square_2x  = isset( $meta['sizes']['zmai-avatar-2x'] ) ? $meta['sizes']['zmai-avatar-2x'] : null;
+		$has_valid  = null === $crop
+			&& $this->valid_square( $file, $square_1x, $target_1x, $original['type'] )
+			&& ( ! $need_2x || $this->valid_square( $file, $square_2x, $target_2x, $original['type'] ) );
+
+		if ( ! $has_valid ) {
+			$targets = array( 'zmai-avatar' => $target_1x );
+			if ( $need_2x ) {
+				$targets['zmai-avatar-2x'] = $target_2x;
+			}
 			$this->lock->mark_mutation();
-			$saved = $processor->create_square( $file, $this->get_size() );
+			$saved = Image_Processor::create_squares( $file, $targets, $crop );
 			if ( is_wp_error( $saved ) ) {
 				$data = $saved->get_error_data();
 				if ( is_array( $data ) && ! empty( $data['cleanup_files'] ) ) {
@@ -659,16 +769,18 @@ final class Image_Store {
 				}
 				return $saved;
 			}
-			if ( is_array( $square ) ) {
-				$meta['sizes']['zmai-avatar-previous'] = $square;
+			if ( is_array( $square_1x ) ) {
+				$meta['sizes']['zmai-avatar-previous'] = $square_1x;
 			}
-			$meta['sizes']['zmai-avatar'] = array(
-				'file'      => $saved['file'],
-				'width'     => $saved['width'],
-				'height'    => $saved['height'],
-				'mime-type' => $saved['mime-type'],
-				'filesize'  => $saved['filesize'],
-			);
+			foreach ( $saved as $size_key => $entry ) {
+				$meta['sizes'][ $size_key ] = array(
+					'file'      => $entry['file'],
+					'width'     => $entry['width'],
+					'height'    => $entry['height'],
+					'mime-type' => $entry['mime-type'],
+					'filesize'  => $entry['filesize'],
+				);
+			}
 			$this->lock->mark_mutation();
 			$failed = false;
 			try {
@@ -681,18 +793,43 @@ final class Image_Store {
 			}
 			$confirmed = $this->confirm_post_meta( $id, '_wp_attachment_metadata', $meta );
 			if ( $failed || ! $confirmed ) {
-				wp_delete_file( $saved['path'] );
-				clearstatcache( true, $saved['path'] );
-				return $this->storage_error( is_file( $saved['path'] ) && ! $confirmed );
+				$any_remaining = false;
+				foreach ( $saved as $entry ) {
+					wp_delete_file( $entry['path'] );
+					clearstatcache( true, $entry['path'] );
+					if ( is_file( $entry['path'] ) ) {
+						$any_remaining = true;
+					}
+				}
+				return $this->storage_error( $any_remaining && ! $confirmed );
 			}
 		}
-		$privacy = $this->sanitize_attachment_files( $id, $user_id, $input );
+		$privacy = $this->sanitize_attachment_files_by_owner( $id, $owner_name, $input );
 		if ( is_wp_error( $privacy ) ) {
 			return $privacy;
 		}
 		$meta = wp_get_attachment_metadata( $id, true );
-		if ( ! $this->confirm_post_meta( $id, '_wp_attachment_metadata', $meta ) || ! $this->valid_square( $file, $meta['sizes']['zmai-avatar'], $target, $original['type'] ) ) {
+		if (
+			! $this->confirm_post_meta( $id, '_wp_attachment_metadata', $meta )
+			|| ! $this->valid_square( $file, $meta['sizes']['zmai-avatar'] ?? null, $target_1x, $original['type'] )
+			|| ( $need_2x && ! $this->valid_square( $file, $meta['sizes']['zmai-avatar-2x'] ?? null, $target_2x, $original['type'] ) )
+		) {
 			return $this->storage_error();
+		}
+		if ( null !== $crop && ! $this->confirm_post_meta( $id, self::CROP_META, $crop ) ) {
+			$this->lock->mark_mutation();
+			try {
+				update_post_meta( $id, self::CROP_META, $crop );
+			} catch ( \Throwable $error ) {
+				if ( $wpdb->last_error ) {
+					throw $error;
+				}
+				$this->confirm_post_meta( $id, self::CROP_META, $crop );
+				return $this->storage_error();
+			}
+			if ( ! $this->confirm_post_meta( $id, self::CROP_META, $crop ) ) {
+				return $this->storage_error();
+			}
 		}
 		$this->lock->mark_mutation();
 		try {
@@ -720,10 +857,22 @@ final class Image_Store {
 	 * @return true|WP_Error
 	 */
 	public function sanitize_attachment_files( $id, $user_id, array $input ) {
+		return $this->sanitize_attachment_files_by_owner( $id, $this->owner_name( $user_id ), $input );
+	}
+
+	/**
+	 * Verify and sanitize every file recorded for an attachment owned by an exact owner string.
+	 *
+	 * @param int    $id         Attachment ID.
+	 * @param string $owner_name Exact _zmai_avatar_owner marker.
+	 * @param array  $input      Incoming privacy decision and color data.
+	 * @return true|WP_Error
+	 */
+	private function sanitize_attachment_files_by_owner( $id, $owner_name, array $input ) {
 		if ( empty( $input['metadata_stripped'] ) ) {
 			return true;
 		}
-		if ( ! $this->owns_attachment( $id, $user_id ) ) {
+		if ( ! $this->owns_attachment_by_owner( $id, $owner_name ) ) {
 			return $this->storage_error();
 		}
 		$file = get_attached_file( $id, true );
@@ -815,10 +964,27 @@ final class Image_Store {
 	}
 
 	/**
-	 * Prefer square metadata and retain historical attachment-size fallbacks.
+	 * Check whether a stored subsize metadata entry describes a valid square derivative.
 	 *
-	 * @param int $id Attachment ID.
-	 * @param int $size Requested display size for historical media only.
+	 * Metadata-only helper used during rendering so offloaded files need no disk probes.
+	 *
+	 * @param mixed $square Subsize metadata entry.
+	 * @return int Square width in pixels when valid, or 0.
+	 */
+	private function square_metadata_width( $square ) {
+		if ( ! is_array( $square ) || empty( $square['file'] ) || ! is_string( $square['file'] ) || basename( $square['file'] ) !== $square['file'] ) {
+			return 0;
+		}
+		$width  = $square['width'] ?? 0;
+		$height = $square['height'] ?? 0;
+		return is_int( $width ) && $width > 0 && $width === $height ? $width : 0;
+	}
+
+	/**
+	 * Prefer verified square metadata (choosing 2x for larger/retina requests) and retain historical fallbacks.
+	 *
+	 * @param int $id   Attachment ID.
+	 * @param int $size Requested display size in pixels.
 	 * @return string
 	 */
 	private function attachment_url( $id, $size ) {
@@ -828,11 +994,14 @@ final class Image_Store {
 		if ( array_key_exists( $key, self::$attachment_urls ) ) {
 			return self::$attachment_urls[ $key ];
 		}
-		$square = $meta['sizes']['zmai-avatar'] ?? null;
-		$width  = $square['width'] ?? 0;
-		$height = $square['height'] ?? 0;
-		$named  = '1' === $marker && is_array( $square ) && ! empty( $square['file'] ) && is_string( $square['file'] ) && basename( $square['file'] ) === $square['file'] && is_int( $width ) && $width > 0 && $width === $height;
-		$url    = wp_get_attachment_image_url( $id, $named ? 'zmai-avatar' : array( $size, $size ) );
+		$width_1x = '1' === (string) $marker ? $this->square_metadata_width( $meta['sizes']['zmai-avatar'] ?? null ) : 0;
+		if ( $width_1x > 0 ) {
+			$width_2x = $this->square_metadata_width( $meta['sizes']['zmai-avatar-2x'] ?? null );
+			$chosen   = ( $width_2x > $width_1x && (int) $size > $width_1x ) ? 'zmai-avatar-2x' : 'zmai-avatar';
+			$url      = wp_get_attachment_image_url( $id, $chosen );
+		} else {
+			$url = wp_get_attachment_image_url( $id, array( $size, $size ) );
+		}
 		if ( count( self::$attachment_urls ) >= 500 ) {
 			self::$attachment_urls = array();
 		}
@@ -940,7 +1109,7 @@ final class Image_Store {
 	 */
 	public function write_value( $user_id, $meta_key, $option_key, $value ) {
 		global $wpdb;
-		self::$attachment_urls = array();
+		self::reset_request_cache();
 		$this->lock->mark_mutation();
 		if ( $user_id ) {
 			$key = self::user_meta_key( $meta_key );
@@ -985,9 +1154,24 @@ final class Image_Store {
 	 * @return bool
 	 */
 	public function owns_attachment( $id, $user_id ) {
+		return $this->owns_attachment_by_owner( $id, $this->owner_name( $user_id ) );
+	}
+
+	/**
+	 * Uncached ownership equality for an exact owner marker string (numeric user ID, 'default', or 'role:<slug>').
+	 *
+	 * @internal
+	 * @param int    $id         Attachment ID.
+	 * @param string $owner_name Exact owner marker string.
+	 * @return bool
+	 */
+	public function owns_attachment_by_owner( $id, $owner_name ) {
 		global $wpdb;
+		if ( ! is_string( $owner_name ) || '' === $owner_name ) {
+			return false;
+		}
 		$owners = $this->database_values( $wpdb->prepare( 'SELECT meta_value FROM %i WHERE post_id = %d AND meta_key = %s', $wpdb->postmeta, $id, self::ATTACHMENT_OWNER_META ) );
-		return $owners && array( $this->owner_name( $user_id ) ) === array_values( array_unique( $owners ) );
+		return $owners && array( $owner_name ) === array_values( array_unique( $owners ) );
 	}
 
 	/**
@@ -999,10 +1183,25 @@ final class Image_Store {
 	 * @return true|WP_Error
 	 */
 	public function cleanup_owned( $user_id, $keep = 0 ) {
+		return $this->cleanup_owned_by_owner( $this->owner_name( $user_id ), $keep );
+	}
+
+	/**
+	 * Reclaim attachments matching an exact owner marker string.
+	 *
+	 * @internal
+	 * @param string $owner_name Exact owner marker string.
+	 * @param int    $keep       Attachment ID to preserve, or zero to remove all.
+	 * @return true|WP_Error
+	 */
+	public function cleanup_owned_by_owner( $owner_name, $keep = 0 ) {
 		global $wpdb;
-		$ids = $this->database_values( $wpdb->prepare( "SELECT DISTINCT p.ID FROM %i p INNER JOIN %i m ON p.ID = m.post_id WHERE p.post_type = 'attachment' AND m.meta_key = %s AND m.meta_value = %s", $wpdb->posts, $wpdb->postmeta, self::ATTACHMENT_OWNER_META, $this->owner_name( $user_id ) ) );
+		if ( ! is_string( $owner_name ) || '' === $owner_name ) {
+			return $this->storage_error();
+		}
+		$ids = $this->database_values( $wpdb->prepare( "SELECT DISTINCT p.ID FROM %i p INNER JOIN %i m ON p.ID = m.post_id WHERE p.post_type = 'attachment' AND m.meta_key = %s AND m.meta_value = %s", $wpdb->posts, $wpdb->postmeta, self::ATTACHMENT_OWNER_META, $owner_name ) );
 		foreach ( $ids as $id ) {
-			if ( (int) $id === (int) $keep || ! $this->owns_attachment( $id, $user_id ) ) {
+			if ( (int) $id === (int) $keep || ! $this->owns_attachment_by_owner( $id, $owner_name ) ) {
 				continue;
 			}
 			$result = $this->delete_attachment_checked( (int) $id );
@@ -1186,18 +1385,28 @@ final class Image_Store {
 	 * @return string
 	 */
 	public function get_url( $user_id, $size, $allow_default = true ) {
-		$attachment_id = $this->get_user_attachment_id( $user_id );
-		if ( $attachment_id ) {
-			return $this->attachment_url( $attachment_id, $size );
-		}
+		$user_id = absint( $user_id );
+		if ( $user_id > 0 ) {
+			$attachment_id = $this->get_user_attachment_id( $user_id );
+			if ( $attachment_id ) {
+				return $this->attachment_url( $attachment_id, $size );
+			}
 
-		$legacy = $this->get_legacy_user_url( $user_id );
-		if ( $legacy ) {
-			return $legacy;
+			$legacy = $this->get_legacy_user_url( $user_id );
+			if ( $legacy ) {
+				return $legacy;
+			}
 		}
 
 		if ( ! $allow_default ) {
 			return '';
+		}
+
+		if ( $user_id > 0 ) {
+			$role_attachment_id = $this->get_role_default_attachment_id_for_user( $user_id );
+			if ( $role_attachment_id ) {
+				return $this->attachment_url( $role_attachment_id, $size );
+			}
 		}
 
 		$attachment_id = $this->get_default_attachment_id();
@@ -1206,6 +1415,632 @@ final class Image_Store {
 		}
 
 		return $this->get_legacy_default_url();
+	}
+
+	/**
+	 * Validate a role slug identity for storage and lock naming.
+	 *
+	 * @param mixed $role Candidate role slug.
+	 * @return bool
+	 */
+	public function is_valid_role_slug( $role ) {
+		return is_string( $role ) && '' !== $role && strlen( $role ) <= 64 && sanitize_key( $role ) === $role;
+	}
+
+	/**
+	 * Exact attachment owner marker for a role default avatar.
+	 *
+	 * @internal
+	 * @param string $role Validated role slug.
+	 * @return string
+	 */
+	public function role_owner_name( $role ) {
+		return 'role:' . $role;
+	}
+
+	/**
+	 * Return validated role-default attachment mappings for the current site.
+	 *
+	 * @return array<string,int>
+	 */
+	public function get_role_defaults() {
+		$raw = get_option( self::ROLE_DEFAULTS_OPTION, array() );
+		if ( ! is_array( $raw ) ) {
+			return array();
+		}
+		$valid = array();
+		foreach ( $raw as $role => $attachment_id ) {
+			if ( ! $this->is_valid_role_slug( $role ) ) {
+				continue;
+			}
+			$id = $this->validate_attachment_id( $attachment_id );
+			if ( $id > 0 ) {
+				$valid[ $role ] = $id;
+			}
+		}
+		return $valid;
+	}
+
+	/**
+	 * Return the validated default attachment ID for one role slug.
+	 *
+	 * @param string $role Role slug.
+	 * @return int
+	 */
+	public function get_role_default_attachment_id( $role ) {
+		if ( ! $this->is_valid_role_slug( $role ) ) {
+			return 0;
+		}
+		$defaults = $this->get_role_defaults();
+		return isset( $defaults[ $role ] ) ? (int) $defaults[ $role ] : 0;
+	}
+
+	/**
+	 * Return the URL for one role's default avatar, or empty string.
+	 *
+	 * @param string $role Role slug.
+	 * @param int    $size Requested display size in pixels.
+	 * @return string
+	 */
+	public function get_role_default_url( $role, $size ) {
+		$id = $this->get_role_default_attachment_id( $role );
+		return $id ? $this->attachment_url( $id, $size ) : '';
+	}
+
+	/**
+	 * Resolve a user's matching role-default attachment ID on the current site.
+	 *
+	 * Reads current-site capabilities directly so multisite blog switches never
+	 * leak roles from another site, and matches in canonical wp_roles() order.
+	 *
+	 * @param int $user_id User ID.
+	 * @return int
+	 */
+	public function get_role_default_attachment_id_for_user( $user_id ) {
+		global $wpdb;
+		$user_id = absint( $user_id );
+		if ( $user_id < 1 ) {
+			return 0;
+		}
+		$defaults = $this->get_role_defaults();
+		if ( ! $defaults ) {
+			return 0;
+		}
+		$caps = get_user_meta( $user_id, $wpdb->get_blog_prefix() . 'capabilities', true );
+		if ( ! is_array( $caps ) || ! $caps ) {
+			return 0;
+		}
+		$known_roles = wp_roles()->roles;
+		if ( ! is_array( $known_roles ) ) {
+			return 0;
+		}
+		foreach ( array_keys( $known_roles ) as $role_slug ) {
+			if ( ! empty( $caps[ $role_slug ] ) && isset( $defaults[ $role_slug ] ) ) {
+				return (int) $defaults[ $role_slug ];
+			}
+		}
+		return 0;
+	}
+
+	/**
+	 * Store an uploaded default avatar for a specific site role under the shared roles mutex.
+	 *
+	 * @param string                                 $field File input name.
+	 * @param string                                 $role  Site role slug.
+	 * @param array{x:float,y:float,zoom:float}|null $crop  Optional validated crop descriptor.
+	 * @return int|WP_Error
+	 */
+	public function save_role_default_upload( $field, $role, $crop = null ) {
+		if ( ! is_string( $field ) ) {
+			return $this->storage_error();
+		}
+		if ( ! $this->is_valid_role_slug( $role ) ) {
+			return new WP_Error( 'zmai_invalid_role', __( 'Choose a known site role.', 'author-or-user-image' ) );
+		}
+		$known = wp_roles()->roles;
+		if ( ! is_array( $known ) || ! isset( $known[ $role ] ) ) {
+			return new WP_Error( 'zmai_invalid_role', __( 'Choose a known site role.', 'author-or-user-image' ) );
+		}
+		if ( null !== $crop ) {
+			if ( ! is_array( $crop ) || ! isset( $crop['x'], $crop['y'], $crop['zoom'] ) ) {
+				return new WP_Error( 'zmai_invalid_crop', __( 'Choose a valid crop focal point and zoom level.', 'author-or-user-image' ) );
+			}
+			$crop = Image_Processor::parse_crop( $crop['x'], $crop['y'], $crop['zoom'] );
+			if ( is_wp_error( $crop ) ) {
+				return $crop;
+			}
+		}
+		$field = sanitize_key( $field );
+
+		return $this->lock->with_named_lock(
+			self::ROLES_LOCK,
+			function () use ( $field, $role, $crop ) {
+				if ( ! current_user_can( 'manage_options' ) ) {
+					return new WP_Error( 'zmai_forbidden', __( 'You are not allowed to do that.', 'author-or-user-image' ) );
+				}
+				$known_fresh = wp_roles()->roles;
+				if ( ! is_array( $known_fresh ) || ! isset( $known_fresh[ $role ] ) ) {
+					return new WP_Error( 'zmai_invalid_role', __( 'Choose a known site role.', 'author-or-user-image' ) );
+				}
+				// phpcs:ignore WordPress.Security.NonceVerification.Missing,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Authenticated handler verifies role-specific nonce; file fields are strictly validated here.
+				$file = isset( $_FILES[ $field ] ) && is_array( $_FILES[ $field ] ) ? $_FILES[ $field ] : array();
+				foreach ( array( 'tmp_name', 'name', 'size', 'error' ) as $key ) {
+					if ( ! isset( $file[ $key ] ) || ! is_scalar( $file[ $key ] ) ) {
+						return new WP_Error( 'zmai_upload_failed', __( 'The image upload did not complete.', 'author-or-user-image' ) );
+					}
+				}
+				if ( in_array( (int) $file['error'], array( UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE ), true ) ) {
+					return new WP_Error( 'zmai_upload_size', __( 'The image exceeds this site’s upload limit.', 'author-or-user-image' ) );
+				}
+				if ( UPLOAD_ERR_OK !== (int) $file['error'] || ! is_string( $file['tmp_name'] ) || ! is_string( $file['name'] ) ) {
+					return new WP_Error( 'zmai_upload_failed', __( 'The image upload did not complete.', 'author-or-user-image' ) );
+				}
+				if ( ! is_uploaded_file( $file['tmp_name'] ) ) {
+					return new WP_Error( 'zmai_upload_provenance', __( 'Choose a newly uploaded image.', 'author-or-user-image' ) );
+				}
+				$validated = Image_Processor::validate_local_image( $file['tmp_name'], $file['name'] );
+				if ( is_wp_error( $validated ) ) {
+					return $validated;
+				}
+				if ( 'image/jpeg' === $validated['type'] && ! function_exists( 'exif_read_data' ) ) {
+					return new WP_Error( 'zmai_jpeg_exif_unavailable', __( 'JPEG processing requires server EXIF support.', 'author-or-user-image' ) );
+				}
+				$validated = Image_Metadata::sanitize(
+					$file['tmp_name'],
+					$file['name'],
+					array(
+						'owner'  => 0,
+						'source' => 'role_default',
+						'role'   => $role,
+					)
+				);
+				if ( is_wp_error( $validated ) ) {
+					// phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink,WordPress.PHP.NoSilencedErrors.Discouraged -- Verified private PHP upload staging cleanup.
+					@unlink( $file['tmp_name'] );
+					return $validated;
+				}
+				// phpcs:ignore WordPress.Security.NonceVerification.Missing -- Authenticated handler verified nonce; core needs sanitized staging size.
+				$_FILES[ $field ]['size'] = $validated['filesize'];
+				$this->load_media_api();
+				$this->lock->mark_mutation();
+				$owner_name = $this->role_owner_name( $role );
+				$meta_input = array( self::ATTACHMENT_OWNER_META => $owner_name );
+				if ( null !== $crop ) {
+					$meta_input[ self::CROP_META ] = $crop;
+				}
+				$attachment_id = $this->stage_media(
+					function () use ( $field, $role, $meta_input ) {
+						return media_handle_upload(
+							$field,
+							0,
+							array(
+								/* translators: %s: WordPress role slug. */
+								'post_title'  => sprintf( __( 'Default avatar for role %s', 'author-or-user-image' ), $role ),
+								'post_author' => 0,
+								'meta_input'  => $meta_input,
+							),
+							array(
+								'test_form'                => false,
+								'unique_filename_callback' => static function ( $directory, $name, $extension ) {
+									return wp_unique_filename( $directory, 'zmai-role-' . wp_generate_uuid4() . $extension );
+								},
+							)
+						);
+					}
+				);
+				if ( is_wp_error( $attachment_id ) ) {
+					return $attachment_id;
+				}
+				$ready = $this->prepare_owned_attachment( $attachment_id, $owner_name, $validated['type'], $validated, $crop );
+				if ( ! is_wp_error( $ready ) && ! current_user_can( 'manage_options' ) ) {
+					$ready = new WP_Error( 'zmai_forbidden', __( 'You are not allowed to do that.', 'author-or-user-image' ) );
+				}
+				if ( ! is_wp_error( $ready ) ) {
+					$current      = $this->read_value( 0, '', self::ROLE_DEFAULTS_OPTION );
+					$map          = is_array( $current ) ? $current : array();
+					$map[ $role ] = $attachment_id;
+					$ready        = $this->write_value( 0, '', self::ROLE_DEFAULTS_OPTION, $map );
+					if ( ! is_wp_error( $ready ) ) {
+						$ready = $this->cleanup_owned_by_owner( $owner_name, $attachment_id );
+					}
+				}
+				return is_wp_error( $ready ) ? $this->rollback_unmapped_role( $attachment_id, $role, $ready ) : $attachment_id;
+			}
+		);
+	}
+
+	/**
+	 * Remove a role's default avatar and clean up all media owned by that role.
+	 *
+	 * Permits cleaning up slugs for roles that were previously removed.
+	 *
+	 * @param string $role Role slug.
+	 * @return true|WP_Error
+	 */
+	public function delete_role_default_avatar( $role ) {
+		if ( ! $this->is_valid_role_slug( $role ) ) {
+			return new WP_Error( 'zmai_invalid_role', __( 'Choose a known site role.', 'author-or-user-image' ) );
+		}
+		return $this->lock->with_named_lock(
+			self::ROLES_LOCK,
+			function () use ( $role ) {
+				if ( ! current_user_can( 'manage_options' ) ) {
+					return new WP_Error( 'zmai_forbidden', __( 'You are not allowed to do that.', 'author-or-user-image' ) );
+				}
+				$current = $this->read_value( 0, '', self::ROLE_DEFAULTS_OPTION );
+				$map     = is_array( $current ) ? $current : array();
+				$known   = wp_roles()->roles;
+				if ( ! array_key_exists( $role, $map ) && ( ! is_array( $known ) || ! isset( $known[ $role ] ) ) ) {
+					return new WP_Error( 'zmai_invalid_role', __( 'Choose a known site role.', 'author-or-user-image' ) );
+				}
+				if ( array_key_exists( $role, $map ) ) {
+					unset( $map[ $role ] );
+					$written = $this->write_value( 0, '', self::ROLE_DEFAULTS_OPTION, $map ? $map : null );
+					if ( is_wp_error( $written ) ) {
+						return $written;
+					}
+				}
+				return $this->cleanup_owned_by_owner( $this->role_owner_name( $role ) );
+			}
+		);
+	}
+
+	/**
+	 * Remove a staged role attachment only when it was not committed into the role defaults map.
+	 *
+	 * @param int      $id    Staged attachment ID.
+	 * @param string   $role  Role slug.
+	 * @param WP_Error $error Original error.
+	 * @return WP_Error
+	 */
+	private function rollback_unmapped_role( $id, $role, $error ) {
+		$data = $error->get_error_data();
+		if ( is_array( $data ) && ! empty( $data['recovery'] ) ) {
+			return $error;
+		}
+		$current   = $this->read_value( 0, '', self::ROLE_DEFAULTS_OPTION );
+		$committed = is_array( $current ) && isset( $current[ $role ] ) ? (int) $current[ $role ] : 0;
+		if ( (int) $id !== $committed ) {
+			$cleanup = $this->delete_attachment_checked( $id );
+			if ( is_wp_error( $cleanup ) ) {
+				return $cleanup;
+			}
+		}
+		return $error;
+	}
+
+	/**
+	 * Safely regenerate 1x and 2x square renditions for a user or site default avatar.
+	 *
+	 * Uses a metadata-before-delete protocol and protects any file still referenced
+	 * by another WordPress size (such as pre-3.3.0 thumbnails sharing a filename).
+	 *
+	 * @param int  $user_id User ID, or zero for the site default.
+	 * @param bool $force   Rebuild even when current squares already match configured size.
+	 * @param bool $dry_run Inspect and report without mutating files or metadata.
+	 * @return array{status:string,attachment_id:int}|WP_Error
+	 */
+	public function regenerate_avatar( $user_id, $force = false, $dry_run = false ) {
+		$user_id = absint( $user_id );
+		return $this->with_owner_lock(
+			$user_id,
+			function () use ( $user_id, $force, $dry_run ) {
+				if ( $user_id > 0 && ( ! $this->user_exists_fresh( $user_id ) || $this->is_blocked_fresh( $user_id ) ) ) {
+					return array(
+						'status'        => 'skipped',
+						'attachment_id' => 0,
+					);
+				}
+				$explicit = $this->read_value( $user_id, self::USER_META, self::DEFAULT_OPTION );
+				if ( null !== $explicit ) {
+					$id = $this->validate_attachment_id( $explicit );
+				} else {
+					$id = $this->validate_attachment_id( $this->read_value( $user_id, self::MIGRATED_USER_META, self::MIGRATED_DEFAULT_OPTION ) );
+				}
+				if ( ! $id ) {
+					return array(
+						'status'        => 'none',
+						'attachment_id' => 0,
+					);
+				}
+				return $this->regenerate_attachment_locked( $id, $this->owner_name( $user_id ), $user_id, (bool) $force, (bool) $dry_run );
+			}
+		);
+	}
+
+	/**
+	 * Safely regenerate 1x and 2x square renditions for one role's default avatar.
+	 *
+	 * @param string $role    Role slug.
+	 * @param bool   $force   Rebuild even when current squares already match configured size.
+	 * @param bool   $dry_run Inspect and report without mutating files or metadata.
+	 * @return array{status:string,attachment_id:int}|WP_Error
+	 */
+	public function regenerate_role_default( $role, $force = false, $dry_run = false ) {
+		if ( ! $this->is_valid_role_slug( $role ) ) {
+			return new WP_Error( 'zmai_invalid_role', __( 'Choose a known site role.', 'author-or-user-image' ) );
+		}
+		return $this->lock->with_named_lock(
+			self::ROLES_LOCK,
+			function () use ( $role, $force, $dry_run ) {
+				$current = $this->read_value( 0, '', self::ROLE_DEFAULTS_OPTION );
+				$id      = is_array( $current ) && isset( $current[ $role ] ) ? $this->validate_attachment_id( $current[ $role ] ) : 0;
+				if ( ! $id ) {
+					return array(
+						'status'        => 'none',
+						'attachment_id' => 0,
+					);
+				}
+				return $this->regenerate_attachment_locked( $id, $this->role_owner_name( $role ), 0, (bool) $force, (bool) $dry_run );
+			}
+		);
+	}
+
+	/**
+	 * Regenerate square derivatives for one owned attachment under its active lock.
+	 *
+	 * @param int    $id            Attachment ID.
+	 * @param string $owner_name    Exact owner marker string.
+	 * @param int    $owner_user_id Numeric owner ID (0 for defaults/roles) for filter context.
+	 * @param bool   $force         Force rebuild even when squares already match.
+	 * @param bool   $dry_run       Report without modifying files or metadata.
+	 * @return array{status:string,attachment_id:int}|WP_Error
+	 * @throws \Throwable When a database failure occurs during metadata update.
+	 */
+	private function regenerate_attachment_locked( $id, $owner_name, $owner_user_id, $force, $dry_run ) {
+		global $wpdb;
+		if ( ! wp_attachment_is_image( $id ) || ! $this->owns_attachment_by_owner( $id, $owner_name ) ) {
+			return array(
+				'status'        => 'none',
+				'attachment_id' => 0,
+			);
+		}
+		$file = get_attached_file( $id, true );
+		if ( ! $this->is_uploads_file( $file ) ) {
+			return array(
+				'status'        => 'missing_file',
+				'attachment_id' => $id,
+			);
+		}
+		$original = Image_Processor::validate_local_image( $file, basename( $file ) );
+		if ( is_wp_error( $original ) ) {
+			return $original;
+		}
+		$meta = wp_get_attachment_metadata( $id, true );
+		if ( ! is_array( $meta ) || empty( $meta['file'] ) ) {
+			return $this->storage_error();
+		}
+		if ( ! isset( $meta['sizes'] ) || ! is_array( $meta['sizes'] ) ) {
+			$meta['sizes'] = array();
+		}
+		$crop       = Image_Processor::normalize_stored_crop( get_post_meta( $id, self::CROP_META, true ) );
+		$box        = Image_Processor::compute_crop_box( $original['width'], $original['height'], $crop );
+		$configured = $this->get_size();
+		$target_1x  = min( $configured, $box['side'] );
+		$target_2x  = min( min( 1024, $configured * 2 ), $box['side'] );
+		$need_2x    = $target_2x > $target_1x;
+		$marker     = get_post_meta( $id, self::SQUARE_VERSION_META, true );
+		$ok_1x      = $this->valid_square( $file, $meta['sizes']['zmai-avatar'] ?? null, $target_1x, $original['type'] );
+		$ok_2x      = $need_2x
+			? $this->valid_square( $file, $meta['sizes']['zmai-avatar-2x'] ?? null, $target_2x, $original['type'] )
+			: ! isset( $meta['sizes']['zmai-avatar-2x'] );
+
+		if ( ! $force && '1' === (string) $marker && $ok_1x && $ok_2x ) {
+			return array(
+				'status'        => 'skipped',
+				'attachment_id' => $id,
+			);
+		}
+		if ( $dry_run ) {
+			return array(
+				'status'        => 'would_regenerate',
+				'attachment_id' => $id,
+			);
+		}
+
+		$targets = array( 'zmai-avatar' => $target_1x );
+		if ( $need_2x ) {
+			$targets['zmai-avatar-2x'] = $target_2x;
+		}
+		$this->load_media_api();
+		$saved = Image_Processor::create_squares( $file, $targets, $crop );
+		if ( is_wp_error( $saved ) ) {
+			$data = $saved->get_error_data();
+			if ( is_array( $data ) && ! empty( $data['cleanup_files'] ) ) {
+				foreach ( $data['cleanup_files'] as $index => $filename ) {
+					$meta['sizes'][ 'zmai-avatar-failed-' . $index ] = array( 'file' => $filename );
+				}
+				$this->lock->mark_mutation();
+				wp_update_attachment_metadata( $id, $meta );
+				if ( ! $this->confirm_post_meta( $id, '_wp_attachment_metadata', $meta ) ) {
+					return $this->storage_error( true );
+				}
+			}
+			return $saved;
+		}
+
+		/**
+		 * Opt out of metadata stripping for regenerated derivatives through trusted PHP only.
+		 *
+		 * @param bool  $strip   Remove descriptive metadata from generated squares. Default true.
+		 * @param array $context Trusted owner ID and regenerate source.
+		 */
+		$strip = apply_filters(
+			'zmai_strip_image_metadata',
+			true,
+			array(
+				'owner'  => (int) $owner_user_id,
+				'source' => 'regenerate',
+			)
+		);
+		if ( $strip ) {
+			$icc = Image_Metadata::extract_rgb_icc( $file );
+			foreach ( $saved as $size_key => $entry ) {
+				$clean = Image_Metadata::sanitize_generated( $entry['path'], $icc );
+				if ( is_wp_error( $clean ) ) {
+					foreach ( $saved as $cleanup_entry ) {
+						wp_delete_file( $cleanup_entry['path'] );
+					}
+					return $clean;
+				}
+				$saved[ $size_key ]['filesize'] = $clean['filesize'];
+			}
+		}
+
+		// Collect previously tracked square filenames before updating metadata.
+		$old_files = array();
+		foreach ( array( 'zmai-avatar', 'zmai-avatar-2x', 'zmai-avatar-previous' ) as $old_key ) {
+			if ( ! empty( $meta['sizes'][ $old_key ]['file'] ) && is_string( $meta['sizes'][ $old_key ]['file'] ) ) {
+				$old_files[] = $meta['sizes'][ $old_key ]['file'];
+			}
+		}
+		foreach ( array_keys( $meta['sizes'] ) as $existing_key ) {
+			if ( 0 === strpos( (string) $existing_key, 'zmai-avatar-superseded-' ) && ! empty( $meta['sizes'][ $existing_key ]['file'] ) && is_string( $meta['sizes'][ $existing_key ]['file'] ) ) {
+				$old_files[] = $meta['sizes'][ $existing_key ]['file'];
+				unset( $meta['sizes'][ $existing_key ] );
+			}
+		}
+		unset( $meta['sizes']['zmai-avatar-previous'] );
+		if ( ! $need_2x ) {
+			unset( $meta['sizes']['zmai-avatar-2x'] );
+		}
+		foreach ( $saved as $size_key => $entry ) {
+			$meta['sizes'][ $size_key ] = array(
+				'file'      => $entry['file'],
+				'width'     => $entry['width'],
+				'height'    => $entry['height'],
+				'mime-type' => $entry['mime-type'],
+				'filesize'  => $entry['filesize'],
+			);
+		}
+
+		// Compute live-reference set so shared filenames (e.g. pre-3.3.0 thumbnail) are never deleted.
+		$live_refs = $this->attachment_live_filenames( $id, $file, $meta );
+		$to_delete = array();
+		foreach ( array_values( array_unique( $old_files ) ) as $old_name ) {
+			if ( basename( $old_name ) === $old_name && ! isset( $live_refs[ $old_name ] ) ) {
+				$to_delete[] = $old_name;
+			}
+		}
+
+		// Metadata-before-delete: keep superseded filenames in metadata until deletion is confirmed.
+		$superseded_keys = array();
+		foreach ( $to_delete as $idx => $old_name ) {
+			$skey                     = 'zmai-avatar-superseded-' . $idx;
+			$meta['sizes'][ $skey ]   = array( 'file' => $old_name );
+			$superseded_keys[ $skey ] = $old_name;
+		}
+
+		$this->lock->mark_mutation();
+		$failed = false;
+		try {
+			wp_update_attachment_metadata( $id, $meta );
+		} catch ( \Throwable $error ) {
+			if ( $wpdb->last_error ) {
+				throw $error;
+			}
+			$failed = true;
+		}
+		$confirmed = $this->confirm_post_meta( $id, '_wp_attachment_metadata', $meta );
+		if ( $failed || ! $confirmed ) {
+			// If uncertain whether the DB write landed, keep files and retain recovery fence.
+			if ( $confirmed ) {
+				return $this->storage_error( true );
+			}
+			$any_remaining = false;
+			foreach ( $saved as $entry ) {
+				wp_delete_file( $entry['path'] );
+				clearstatcache( true, $entry['path'] );
+				if ( is_file( $entry['path'] ) ) {
+					$any_remaining = true;
+				}
+			}
+			return $this->storage_error( $any_remaining );
+		}
+
+		if (
+			! $this->valid_square( $file, $meta['sizes']['zmai-avatar'] ?? null, $target_1x, $original['type'] )
+			|| ( $need_2x && ! $this->valid_square( $file, $meta['sizes']['zmai-avatar-2x'] ?? null, $target_2x, $original['type'] ) )
+		) {
+			return $this->storage_error( true );
+		}
+
+		try {
+			update_post_meta( $id, self::SQUARE_VERSION_META, 1 );
+		} catch ( \Throwable $error ) {
+			if ( $wpdb->last_error ) {
+				throw $error;
+			}
+			return $this->storage_error( true );
+		}
+		if ( ! $this->confirm_post_meta( $id, self::SQUARE_VERSION_META, 1 ) ) {
+			return $this->storage_error( true );
+		}
+
+		// Delete unreferenced superseded files and prune confirmed deletions from metadata.
+		$delete_failed = false;
+		$dir           = dirname( $file );
+		foreach ( $superseded_keys as $skey => $old_name ) {
+			$old_path = $dir . '/' . $old_name;
+			if ( is_file( $old_path ) && $this->is_uploads_file( $old_path ) ) {
+				wp_delete_file( $old_path );
+				clearstatcache( true, $old_path );
+			}
+			if ( is_file( $old_path ) ) {
+				$delete_failed = true;
+			} else {
+				unset( $meta['sizes'][ $skey ] );
+			}
+		}
+
+		if ( $superseded_keys ) {
+			wp_update_attachment_metadata( $id, $meta );
+			if ( ! $this->confirm_post_meta( $id, '_wp_attachment_metadata', $meta ) ) {
+				return $this->storage_error( true );
+			}
+		}
+
+		self::reset_request_cache();
+		if ( $delete_failed ) {
+			return $this->storage_error();
+		}
+
+		return array(
+			'status'        => 'regenerated',
+			'attachment_id' => $id,
+		);
+	}
+
+	/**
+	 * Collect all basenames currently referenced by an attachment outside superseded slots.
+	 *
+	 * @param int    $id   Attachment ID.
+	 * @param string $file Effective original path.
+	 * @param array  $meta Attachment metadata array.
+	 * @return array<string,bool>
+	 */
+	private function attachment_live_filenames( $id, $file, array $meta ) {
+		$refs = array( basename( $file ) => true );
+		foreach ( array( 'original_image', 'source_image' ) as $key ) {
+			if ( ! empty( $meta[ $key ] ) && is_string( $meta[ $key ] ) ) {
+				$refs[ basename( $meta[ $key ] ) ] = true;
+			}
+		}
+		foreach ( $meta['sizes'] ?? array() as $size_key => $size_entry ) {
+			if ( 0 === strpos( (string) $size_key, 'zmai-avatar-superseded-' ) ) {
+				continue;
+			}
+			if ( ! empty( $size_entry['file'] ) && is_string( $size_entry['file'] ) ) {
+				$refs[ basename( $size_entry['file'] ) ] = true;
+			}
+		}
+		$backups = get_post_meta( $id, '_wp_attachment_backup_sizes', true );
+		foreach ( is_array( $backups ) ? $backups : array() as $backup_entry ) {
+			if ( ! empty( $backup_entry['file'] ) && is_string( $backup_entry['file'] ) ) {
+				$refs[ basename( $backup_entry['file'] ) ] = true;
+			}
+		}
+		return $refs;
 	}
 
 	/**
@@ -1265,10 +2100,12 @@ final class Image_Store {
 		}
 		if ( $path && is_file( $path ) ) {
 			if ( is_multisite() ) {
+				self::reset_request_cache();
 				return true;
 			}
 			wp_delete_file( $path );
 			clearstatcache( true, $path );
+			self::reset_request_cache();
 			if ( is_file( $path ) ) {
 				return $this->storage_error();
 			}
@@ -1382,21 +2219,78 @@ final class Image_Store {
 	}
 
 	/**
+	 * Whether the legacy upload directory currently exists (memoized once per request).
+	 *
+	 * @internal
+	 * @return bool
+	 */
+	public function has_legacy_directory() {
+		$directory = $this->get_legacy_directory();
+		$dir_path  = $directory['path'];
+		if ( ! array_key_exists( $dir_path, self::$legacy_dir_cache ) ) {
+			self::$legacy_dir_cache[ $dir_path ] = is_dir( $dir_path );
+		}
+		return self::$legacy_dir_cache[ $dir_path ];
+	}
+
+	/**
+	 * Return the legacy directory path for migration checks.
+	 *
+	 * @internal
+	 * @return string
+	 */
+	public function get_legacy_directory_path() {
+		$directory = $this->get_legacy_directory();
+		return $directory['path'];
+	}
+
+	/**
+	 * Memoized filemtime lookup for a legacy file inside uploads/author-image.
+	 *
+	 * Avoids per-user stat() storms when the legacy directory does not exist, and
+	 * bounds per-path checks to 500 entries per request when it does exist.
+	 *
+	 * @param string $path Full legacy file path.
+	 * @return int|false Modification timestamp, or false when absent.
+	 */
+	private function legacy_file_mtime( $path ) {
+		if ( '' === $path || ! $this->has_legacy_directory() ) {
+			return false;
+		}
+		if ( array_key_exists( $path, self::$legacy_file_cache ) ) {
+			return self::$legacy_file_cache[ $path ];
+		}
+		$mtime = is_file( $path ) ? filemtime( $path ) : false;
+		if ( count( self::$legacy_file_cache ) >= 500 ) {
+			self::$legacy_file_cache = array();
+		}
+		self::$legacy_file_cache[ $path ] = false !== $mtime ? (int) $mtime : false;
+		return self::$legacy_file_cache[ $path ];
+	}
+
+	/**
 	 * Return a cache-busted legacy user-image URL when it exists.
 	 *
 	 * @param int $user_id User ID.
 	 * @return string
 	 */
 	private function get_legacy_user_url( $user_id ) {
+		if ( ! $this->has_legacy_directory() ) {
+			return '';
+		}
 		$user = get_userdata( $user_id );
 		$path = $this->get_legacy_user_path( $user_id );
-		if ( ! $user || ! $path || ! is_file( $path ) ) {
+		if ( ! $user || ! $path ) {
+			return '';
+		}
+		$mtime = $this->legacy_file_mtime( $path );
+		if ( false === $mtime ) {
 			return '';
 		}
 
 		$directory = $this->get_legacy_directory();
 		$filename  = $user->user_login . '.jpg';
-		return add_query_arg( 'ver', (string) filemtime( $path ), trailingslashit( $directory['url'] ) . rawurlencode( $filename ) );
+		return add_query_arg( 'ver', (string) $mtime, trailingslashit( $directory['url'] ) . rawurlencode( $filename ) );
 	}
 
 	/**
@@ -1414,18 +2308,22 @@ final class Image_Store {
 	}
 
 	/**
-	 * Return the legacy default-image URL when it exists.
+	 * Return a cache-busted legacy default-image URL when it exists.
 	 *
 	 * @return string
 	 */
 	private function get_legacy_default_url() {
-		$path = $this->get_legacy_default_path();
-		if ( ! is_file( $path ) ) {
+		if ( ! $this->has_legacy_directory() ) {
+			return '';
+		}
+		$path  = $this->get_legacy_default_path();
+		$mtime = $this->legacy_file_mtime( $path );
+		if ( false === $mtime ) {
 			return '';
 		}
 
 		$directory = $this->get_legacy_directory();
-		return add_query_arg( 'ver', (string) filemtime( $path ), trailingslashit( $directory['url'] ) . 'author_default.jpg' );
+		return add_query_arg( 'ver', (string) $mtime, trailingslashit( $directory['url'] ) . 'author_default.jpg' );
 	}
 
 	/**

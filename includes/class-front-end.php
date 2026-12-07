@@ -50,7 +50,19 @@ final class Front_End {
 	 */
 	public function register() {
 		wp_register_style( 'zmai-front-end', ZMAI_URL . 'assets/css/front-end.css', array(), ZMAI_VERSION );
-		wp_register_script( 'zmai-avatar-upload-editor', ZMAI_URL . 'assets/js/avatar-upload-editor.js', array( 'wp-blocks', 'wp-element', 'wp-block-editor', 'wp-components', 'wp-i18n' ), ZMAI_VERSION, true );
+		wp_register_script( 'zmai-crop-picker', ZMAI_URL . 'assets/js/crop-picker.js', array(), ZMAI_VERSION, true );
+		wp_localize_script(
+			'zmai-crop-picker',
+			'zmaiCropPicker',
+			array(
+				'heading'      => __( 'Adjust square crop', 'author-or-user-image' ),
+				'instructions' => __( 'Click, drag, or use arrow keys to choose the focal point.', 'author-or-user-image' ),
+				'zoomLabel'    => __( 'Zoom', 'author-or-user-image' ),
+				'resetLabel'   => __( 'Reset to center', 'author-or-user-image' ),
+				'previewLabel' => __( 'Square preview', 'author-or-user-image' ),
+			)
+		);
+		wp_register_script( 'zmai-avatar-upload-editor', ZMAI_URL . 'assets/js/avatar-upload-editor.js', array( 'wp-blocks', 'wp-element', 'wp-block-editor', 'wp-components', 'wp-i18n', 'wp-server-side-render' ), ZMAI_VERSION, true );
 		wp_set_script_translations( 'zmai-avatar-upload-editor', 'author-or-user-image' );
 		register_block_type( ZMAI_PATH . 'blocks/avatar-upload', array( 'render_callback' => array( $this, 'render_form' ) ) );
 		add_shortcode( 'author_or_user_image_upload', array( $this, 'render_form' ) );
@@ -72,7 +84,7 @@ final class Front_End {
 	}
 
 	/**
-	 * Whether the main query's post contains the block or shortcode.
+	 * Whether the main query's post contains the block or shortcode, directly or inside synced patterns.
 	 *
 	 * @return bool
 	 */
@@ -81,7 +93,85 @@ final class Front_End {
 		if ( ! $post instanceof \WP_Post ) {
 			return false;
 		}
-		return has_block( self::BLOCK_NAME, $post->post_content ) || has_shortcode( $post->post_content, self::SHORTCODE );
+		$budget = 20;
+		$stack  = array();
+		return self::content_has_form( $post->post_content, $stack, 0, $budget );
+	}
+
+	/**
+	 * Recursively inspect post or synced-pattern content for the upload block or shortcode.
+	 *
+	 * Uses branch-local cycle detection matching WordPress core's synced pattern renderer and
+	 * fails safe (returns true so signed-in responses stay uncacheable) if depth or ref budgets
+	 * are exhausted before finishing the scan.
+	 *
+	 * @param string          $content Post or pattern content.
+	 * @param array<int,bool> $stack   Active pattern ancestor stack for branch-local cycle detection.
+	 * @param int             $depth   Current synced-pattern nesting depth.
+	 * @param int             $budget  Remaining pattern inspection budget across the scan.
+	 * @return bool
+	 */
+	public static function content_has_form( $content, array &$stack = array(), $depth = 0, &$budget = 20 ) {
+		if ( ! is_string( $content ) || '' === $content ) {
+			return false;
+		}
+		if ( has_block( self::BLOCK_NAME, $content ) || has_shortcode( $content, self::SHORTCODE ) ) {
+			return true;
+		}
+		if ( ! has_block( 'core/block', $content ) ) {
+			return false;
+		}
+		if ( $depth >= 5 ) {
+			// Depth budget reached while synced patterns remain: fail safe as uncacheable.
+			return true;
+		}
+		$refs = array();
+		self::collect_synced_pattern_refs( parse_blocks( $content ), $refs );
+		foreach ( $refs as $ref_id ) {
+			if ( isset( $stack[ $ref_id ] ) ) {
+				continue;
+			}
+			if ( $budget <= 0 ) {
+				// Ref budget exhausted while uninspected synced patterns remain: fail safe.
+				return true;
+			}
+			--$budget;
+			$pattern = get_post( $ref_id );
+			if ( ! $pattern instanceof \WP_Post || 'wp_block' !== $pattern->post_type || 'publish' !== $pattern->post_status || '' !== $pattern->post_password ) {
+				continue;
+			}
+			$stack[ $ref_id ] = true;
+			$found            = self::content_has_form( $pattern->post_content, $stack, $depth + 1, $budget );
+			unset( $stack[ $ref_id ] );
+			if ( $found ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Collect canonical positive integer synced-pattern refs from parsed blocks and innerBlocks.
+	 *
+	 * @param array<int,array> $blocks Parsed block tree.
+	 * @param array<int,int>   $refs   Collected pattern post IDs.
+	 * @return void
+	 */
+	private static function collect_synced_pattern_refs( array $blocks, array &$refs ) {
+		foreach ( $blocks as $block ) {
+			if ( ! is_array( $block ) ) {
+				continue;
+			}
+			if ( isset( $block['blockName'] ) && 'core/block' === $block['blockName'] && isset( $block['attrs']['ref'] ) ) {
+				$raw_ref = $block['attrs']['ref'];
+				if ( ( is_int( $raw_ref ) && $raw_ref > 0 ) || ( is_string( $raw_ref ) && 1 === preg_match( '/^[1-9][0-9]*$/D', $raw_ref ) ) ) {
+					$refs[] = (int) $raw_ref;
+				}
+			}
+			if ( ! empty( $block['innerBlocks'] ) && is_array( $block['innerBlocks'] ) ) {
+				self::collect_synced_pattern_refs( $block['innerBlocks'], $refs );
+			}
+		}
 	}
 
 	/**
@@ -171,20 +261,34 @@ final class Front_End {
 	}
 
 	/**
+	 * Whether the current execution is serving a WordPress REST API request.
+	 *
+	 * @return bool
+	 */
+	private function is_rest_preview_request() {
+		if ( function_exists( 'wp_is_serving_rest_request' ) ) {
+			return wp_is_serving_rest_request();
+		}
+		return defined( 'REST_REQUEST' ) && REST_REQUEST;
+	}
+
+	/**
 	 * Render for the current visitor using allowlisted presentation attributes only.
 	 *
 	 * @param mixed $attributes Block or shortcode attributes.
 	 * @return string Escaped form markup.
 	 */
 	public function render_form( $attributes = array() ) {
+		$is_rest = $this->is_rest_preview_request();
+
 		// Widgets and templates render after the early hook, so the form marks its own page.
-		if ( is_user_logged_in() ) {
+		if ( is_user_logged_in() && ! $is_rest ) {
 			$this->mark_uncacheable();
 		}
 		wp_enqueue_style( 'zmai-front-end' );
 		ob_start();
 		// Shortcodes in widgets/templates may run after the theme printed its head.
-		if ( did_action( 'wp_head' ) && ! wp_style_is( 'zmai-front-end', 'done' ) ) {
+		if ( ! $is_rest && did_action( 'wp_head' ) && ! wp_style_is( 'zmai-front-end', 'done' ) ) {
 			wp_print_styles( array( 'zmai-front-end' ) );
 		}
 		$opts          = $this->normalize_attributes( $attributes );
@@ -193,11 +297,48 @@ final class Front_End {
 		$origin        = $home['scheme'] . '://' . $home['host'] . ( isset( $home['port'] ) ? ':' . $home['port'] : '' );
 		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- The strict origin/path allowlist below validates this URL before use.
 		$request = isset( $_SERVER['REQUEST_URI'] ) && is_string( $_SERVER['REQUEST_URI'] ) ? wp_unslash( $_SERVER['REQUEST_URI'] ) : '/';
-		$return  = self::safe_return_url( $origin . $request );
+		$return  = $is_rest ? home_url( '/' ) : self::safe_return_url( $origin . $request );
 		?>
 		<div class="<?php echo esc_attr( $wrapper_class ); ?>">
 		<?php if ( ! is_user_logged_in() ) : ?>
 			<p><a href="<?php echo esc_url( wp_login_url( $return ) ); ?>"><?php echo esc_html( $opts['loginLabel'] ); ?></a></p>
+		<?php elseif ( $is_rest ) : ?>
+			<?php
+			// Inert preview markup for REST block-renderer and rendered post responses: no live nonces or action URLs.
+			$user_id      = get_current_user_id();
+			$id           = wp_unique_id( 'zmai-avatar-' );
+			$preview_size = $opts['previewSize'] > 0 ? $opts['previewSize'] : $this->store->get_size();
+			$blocked      = $this->store->is_blocked( $user_id );
+			$url          = $blocked ? '' : $this->store->get_url( $user_id, $preview_size, false );
+			?>
+			<?php if ( $url && $opts['showPreview'] ) : ?>
+				<img class="zmai-avatar-preview" src="<?php echo esc_url( $url ); ?>" alt="<?php esc_attr_e( 'Your current avatar', 'author-or-user-image' ); ?>" width="<?php echo absint( $preview_size ); ?>" height="<?php echo absint( $preview_size ); ?>">
+			<?php endif; ?>
+			<?php if ( $blocked ) : ?>
+				<p><?php esc_html_e( 'An administrator has disabled local avatar uploads for your account.', 'author-or-user-image' ); ?></p>
+			<?php elseif ( $this->policy->can_upload( $user_id ) ) : ?>
+				<div class="zmai-upload-form">
+					<label for="<?php echo esc_attr( $id ); ?>"><?php esc_html_e( 'Choose your avatar image', 'author-or-user-image' ); ?></label>
+					<input type="file" id="<?php echo esc_attr( $id ); ?>" accept="image/jpeg,image/png,image/webp" disabled>
+					<p>
+					<?php
+						printf(
+							/* translators: %s: Maximum upload file size supported by this site. */
+							esc_html__( 'Choose a JPEG, PNG or WebP image up to %s and 4096 by 4096 pixels. Animated images are not supported. You can adjust the square crop before uploading.', 'author-or-user-image' ),
+							esc_html( size_format( min( wp_max_upload_size(), Image_Processor::MAX_FILE_SIZE ) ) )
+						);
+					?>
+					</p>
+					<button type="button" disabled><?php echo esc_html( $opts['uploadLabel'] ); ?></button>
+				</div>
+			<?php else : ?>
+				<p><?php esc_html_e( 'Your role is not allowed to upload a new avatar on this site. You can still remove your avatar.', 'author-or-user-image' ); ?></p>
+			<?php endif; ?>
+			<?php if ( $url && ! $blocked && current_user_can( 'read' ) ) : ?>
+				<div class="zmai-remove-form">
+					<button type="button" disabled><?php echo esc_html( $opts['removeLabel'] ); ?></button>
+				</div>
+			<?php endif; ?>
 		<?php else : ?>
 			<?php
 			$user_id      = get_current_user_id();
@@ -205,7 +346,11 @@ final class Front_End {
 			$preview_size = $opts['previewSize'] > 0 ? $opts['previewSize'] : $this->store->get_size();
 			$blocked      = $this->store->is_blocked( $user_id );
 			$url          = $blocked ? '' : $this->store->get_url( $user_id, $preview_size, false );
-			$action       = add_query_arg(
+			$can_upload   = ! $blocked && $this->policy->can_upload( $user_id );
+			if ( $can_upload ) {
+				wp_enqueue_script( 'zmai-crop-picker' );
+			}
+			$action = add_query_arg(
 				array(
 					'action'       => 'zmai_save_avatar',
 					'zmai_context' => 'front',
@@ -222,24 +367,28 @@ final class Front_End {
 			<?php endif; ?>
 			<?php if ( $blocked ) : ?>
 				<p><?php esc_html_e( 'An administrator has disabled local avatar uploads for your account.', 'author-or-user-image' ); ?></p>
-			<?php elseif ( $this->policy->can_upload( $user_id ) ) : ?>
+			<?php elseif ( $can_upload ) : ?>
 				<form class="zmai-upload-form" method="post" enctype="multipart/form-data" action="<?php echo esc_url( $action ); ?>">
 					<input type="hidden" name="action" value="zmai_save_avatar">
 					<input type="hidden" name="avatar_type" value="user">
 					<input type="hidden" name="zmai_context" value="front">
 					<input type="hidden" name="zmai_return" value="<?php echo esc_url( $return ); ?>">
 					<input type="hidden" name="_wpnonce" value="<?php echo esc_attr( wp_create_nonce( 'zmai_save_avatar' ) ); ?>">
+					<input type="hidden" name="zmai_crop_x" value="">
+					<input type="hidden" name="zmai_crop_y" value="">
+					<input type="hidden" name="zmai_crop_zoom" value="">
 					<label for="<?php echo esc_attr( $id ); ?>"><?php esc_html_e( 'Choose your avatar image', 'author-or-user-image' ); ?></label>
-					<input type="file" id="<?php echo esc_attr( $id ); ?>" name="user_avatar" accept="image/jpeg,image/png,image/webp" aria-describedby="<?php echo esc_attr( $id . '-help' ); ?>" required>
+					<input type="file" id="<?php echo esc_attr( $id ); ?>" name="user_avatar" accept="image/jpeg,image/png,image/webp" aria-describedby="<?php echo esc_attr( $id . '-help' ); ?>" data-zmai-crop-input required>
 					<p id="<?php echo esc_attr( $id . '-help' ); ?>">
 					<?php
 						printf(
 							/* translators: %s: Maximum upload file size supported by this site. */
-							esc_html__( 'Choose a JPEG, PNG or WebP image up to %s and 4096 by 4096 pixels. Animated images are not supported. Your image will be cropped to a square from the center.', 'author-or-user-image' ),
+							esc_html__( 'Choose a JPEG, PNG or WebP image up to %s and 4096 by 4096 pixels. Animated images are not supported. You can adjust the square crop before uploading.', 'author-or-user-image' ),
 							esc_html( size_format( min( wp_max_upload_size(), Image_Processor::MAX_FILE_SIZE ) ) )
 						);
 					?>
 					</p>
+					<div class="zmai-crop-mount" data-zmai-crop-mount hidden></div>
 					<button type="submit"><?php echo esc_html( $opts['uploadLabel'] ); ?></button>
 				</form>
 			<?php else : ?>

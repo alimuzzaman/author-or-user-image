@@ -1,14 +1,18 @@
 /* global wp */
-(function (blocks, element, blockEditor, components, i18n) {
+(function (blocks, element, blockEditor, components, i18n, serverSideRender) {
 	'use strict';
 	var el = element.createElement;
 	var Fragment = element.Fragment;
+	var useState = element.useState;
 	var InspectorControls = blockEditor.InspectorControls;
 	var PanelBody = components.PanelBody;
 	var ToggleControl = components.ToggleControl;
 	var RangeControl = components.RangeControl;
 	var SelectControl = components.SelectControl;
 	var TextControl = components.TextControl;
+	var Disabled = components.Disabled;
+	var ServerSideRender = serverSideRender && (serverSideRender.default || serverSideRender);
+	var hasServerSideRender = !!(ServerSideRender && (typeof ServerSideRender === 'function' || typeof ServerSideRender === 'object'));
 
 	function cleanLabel(value, maxLen) {
 		if (typeof value !== 'string') {
@@ -34,6 +38,10 @@
 			loginLabel: { type: 'string', default: '' }
 		},
 		edit: function (props) {
+			var previewState = useState ? useState('signed-in') : ['signed-in', function () {}];
+			var previewMode = previewState[0];
+			var setPreviewMode = previewState[1];
+
 			var attrs = props.attributes || {};
 			var showPreview = attrs.showPreview !== false;
 			var previewSize = typeof attrs.previewSize === 'number' ? attrs.previewSize : 0;
@@ -45,24 +53,55 @@
 			var loginLabel = typeof attrs.loginLabel === 'string' ? attrs.loginLabel : '';
 			var summaryUpload = cleanLabel(uploadLabel, 80);
 			var summaryRemove = cleanLabel(removeLabel, 80);
-
-			var summary = [];
-			if (!showPreview) {
-				summary.push(i18n.__('Preview hidden', 'author-or-user-image'));
-			} else if (effectivePreviewSize > 0) {
-				summary.push(i18n.__('Preview size:', 'author-or-user-image') + ' ' + effectivePreviewSize + 'px');
-			}
-			if (alignment) {
-				summary.push(i18n.__('Alignment:', 'author-or-user-image') + ' ' + alignment);
-			}
-			if (summaryUpload) {
-				summary.push(i18n.__('Upload label:', 'author-or-user-image') + ' ' + summaryUpload);
-			}
-			if (summaryRemove) {
-				summary.push(i18n.__('Remove label:', 'author-or-user-image') + ' ' + summaryRemove);
-			}
+			var effectiveLoginLabel = cleanLabel(loginLabel, 120) || i18n.__('Log in to manage your avatar.', 'author-or-user-image');
 
 			var className = 'zmai-front-end' + (alignment ? ' zmai-align-' + alignment : '');
+			var ssrAttributes = {
+				showPreview: showPreview,
+				previewSize: effectivePreviewSize,
+				alignment: alignment,
+				uploadLabel: uploadLabel,
+				removeLabel: removeLabel,
+				loginLabel: loginLabel
+			};
+
+			var liveContent;
+			if (previewMode === 'logged-out') {
+				liveContent = el(
+					'div',
+					{ className: className },
+					el('p', null, el('a', { href: '#zmai-preview-login', onClick: function (e) { e.preventDefault(); } }, effectiveLoginLabel))
+				);
+			} else if (hasServerSideRender) {
+				liveContent = el(ServerSideRender, {
+					block: 'author-or-user-image/avatar-upload',
+					attributes: ssrAttributes
+				});
+			} else {
+				var summary = [];
+				if (!showPreview) {
+					summary.push(i18n.__('Preview hidden', 'author-or-user-image'));
+				} else if (effectivePreviewSize > 0) {
+					summary.push(i18n.__('Preview size:', 'author-or-user-image') + ' ' + effectivePreviewSize + 'px');
+				}
+				if (alignment) {
+					summary.push(i18n.__('Alignment:', 'author-or-user-image') + ' ' + alignment);
+				}
+				if (summaryUpload) {
+					summary.push(i18n.__('Upload label:', 'author-or-user-image') + ' ' + summaryUpload);
+				}
+				if (summaryRemove) {
+					summary.push(i18n.__('Remove label:', 'author-or-user-image') + ' ' + summaryRemove);
+				}
+				liveContent = el(
+					'div',
+					{ className: className },
+					el('strong', null, i18n.__('Avatar upload', 'author-or-user-image')),
+					summary.length ? el('p', { className: 'description' }, summary.join(' · ')) : null
+				);
+			}
+
+			var wrappedPreview = Disabled ? el(Disabled, null, liveContent) : liveContent;
 
 			return el(
 				Fragment,
@@ -73,6 +112,17 @@
 					el(
 						PanelBody,
 						{ title: i18n.__('Display & labels', 'author-or-user-image'), initialOpen: true },
+						el(SelectControl, {
+							label: i18n.__('Editor preview mode', 'author-or-user-image'),
+							value: previewMode,
+							options: [
+								{ label: i18n.__('Signed-in user', 'author-or-user-image'), value: 'signed-in' },
+								{ label: i18n.__('Logged-out visitor', 'author-or-user-image'), value: 'logged-out' }
+							],
+							onChange: function (value) {
+								setPreviewMode(value === 'logged-out' ? 'logged-out' : 'signed-in');
+							}
+						}),
 						el(ToggleControl, {
 							label: i18n.__('Show current avatar preview', 'author-or-user-image'),
 							checked: showPreview,
@@ -142,13 +192,12 @@
 				),
 				el(
 					'div',
-					blockEditor.useBlockProps({ className: className }),
-					el('strong', null, i18n.__('Avatar upload', 'author-or-user-image')),
-					el('p', null, i18n.__('On the published page, signed-in visitors can manage their own avatar. Other visitors see a login link.', 'author-or-user-image')),
-					summary.length ? el('p', { className: 'description' }, summary.join(' · ')) : null
+					blockEditor.useBlockProps(),
+					wrappedPreview,
+					el('p', { className: 'zmai-editor-note' }, i18n.__('On the published page, signed-in visitors can manage their own avatar. Other visitors see a login link.', 'author-or-user-image'))
 				)
 			);
 		},
 		save: function () { return null; }
 	});
-})(wp.blocks, wp.element, wp.blockEditor, wp.components, wp.i18n);
+})(wp.blocks, wp.element, wp.blockEditor, wp.components, wp.i18n, wp.serverSideRender);

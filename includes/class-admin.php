@@ -28,21 +28,38 @@ final class Admin {
 	private $policy;
 
 	/**
+	 * Local-only fallback service.
+	 *
+	 * @var Local_Fallback
+	 */
+	private $fallback;
+
+	/**
 	 * Register admin hooks.
 	 *
 	 * @param Image_Store $store Image storage service.
 	 */
 	public function __construct( Image_Store $store ) {
-		$this->store  = $store;
-		$this->policy = new Upload_Policy( $store );
+		$this->store    = $store;
+		$this->policy   = new Upload_Policy( $store );
+		$this->fallback = new Local_Fallback( $store );
 
 		add_action( 'admin_notices', array( $this, 'policy_notice' ) );
 		add_action( 'admin_menu', array( $this, 'register_pages' ) );
 		add_action( 'admin_enqueue_scripts', array( $this, 'enqueue_assets' ) );
 		add_action( 'admin_post_zmai_save_avatar', array( $this, 'save_avatar' ) );
 		add_action( 'admin_post_zmai_remove_avatar', array( $this, 'remove_avatar' ) );
+		add_action( 'admin_post_zmai_save_role_avatar', array( $this, 'save_role_avatar' ) );
+		add_action( 'admin_post_zmai_remove_role_avatar', array( $this, 'remove_role_avatar' ) );
 		add_action( 'admin_post_zmai_manage_users', array( $this, 'manage_users' ) );
 		add_action( 'admin_post_zmai_save_settings', array( $this, 'save_settings' ) );
+
+		if ( ! is_network_admin() && ! is_user_admin() ) {
+			add_filter( 'manage_users_columns', array( $this, 'add_users_column' ) );
+			add_filter( 'manage_users_custom_column', array( $this, 'render_users_column' ), 10, 3 );
+			add_filter( 'views_users', array( $this, 'add_users_views' ) );
+			add_filter( 'users_list_table_query_args', array( $this, 'filter_users_list_query' ) );
+		}
 	}
 
 	/**
@@ -75,6 +92,10 @@ final class Admin {
 	 * @return void
 	 */
 	public function enqueue_assets( $hook_suffix ) {
+		if ( 'users.php' === $hook_suffix && ! is_network_admin() && ! is_user_admin() ) {
+			wp_enqueue_style( 'zmai-admin', ZMAI_URL . 'assets/css/admin.css', array(), ZMAI_VERSION );
+			return;
+		}
 		if ( ! in_array( $hook_suffix, array( 'users_page_author-or-user-image', 'profile_page_author-or-user-image', 'users_page_author-or-user-image-manage', 'profile_page_author-or-user-image-manage' ), true ) ) {
 			return;
 		}
@@ -89,6 +110,214 @@ final class Admin {
 				'confirmBlock'  => __( 'Block the selected users and remove their avatar images?', 'author-or-user-image' ),
 			)
 		);
+		if ( in_array( $hook_suffix, array( 'users_page_author-or-user-image', 'profile_page_author-or-user-image' ), true ) ) {
+			wp_enqueue_script( 'zmai-crop-picker', ZMAI_URL . 'assets/js/crop-picker.js', array(), ZMAI_VERSION, true );
+			wp_localize_script(
+				'zmai-crop-picker',
+				'zmaiCropPicker',
+				array(
+					'heading'      => __( 'Adjust square crop', 'author-or-user-image' ),
+					'instructions' => __( 'Click, drag, or use arrow keys to choose the focal point.', 'author-or-user-image' ),
+					'zoomLabel'    => __( 'Zoom', 'author-or-user-image' ),
+					'resetLabel'   => __( 'Reset to center', 'author-or-user-image' ),
+					'previewLabel' => __( 'Square preview', 'author-or-user-image' ),
+				)
+			);
+		}
+	}
+
+	/**
+	 * Add the Local Avatar column to the site Users list table.
+	 *
+	 * @param array<string,string> $columns Existing Users table columns.
+	 * @return array<string,string>
+	 */
+	public function add_users_column( $columns ) {
+		if ( is_network_admin() || is_user_admin() || ! is_array( $columns ) ) {
+			return $columns;
+		}
+		$columns['zmai_avatar_status'] = __( 'Local Avatar', 'author-or-user-image' );
+		return $columns;
+	}
+
+	/**
+	 * Render one user's local avatar status badge in the site Users list table.
+	 *
+	 * @param string $output      Existing custom column HTML.
+	 * @param string $column_name Column identifier.
+	 * @param int    $user_id     Row user ID.
+	 * @return string
+	 */
+	public function render_users_column( $output, $column_name, $user_id ) {
+		if ( 'zmai_avatar_status' !== $column_name || is_network_admin() || is_user_admin() ) {
+			return $output;
+		}
+		$uid = absint( $user_id );
+		if ( $uid < 1 ) {
+			return $output;
+		}
+		if ( current_user_can( 'manage_options' ) && $this->store->is_blocked( $uid ) ) {
+			return '<span class="zmai-status-badge zmai-status-blocked">' . esc_html__( 'Blocked', 'author-or-user-image' ) . '</span>';
+		}
+		if ( '' !== $this->store->get_url( $uid, 32, false ) ) {
+			return '<span class="zmai-status-badge zmai-status-local">' . esc_html__( 'Local', 'author-or-user-image' ) . '</span>';
+		}
+		if ( $this->store->get_role_default_attachment_id_for_user( $uid ) > 0 ) {
+			return '<span class="zmai-status-badge zmai-status-role">' . esc_html__( 'Role default', 'author-or-user-image' ) . '</span>';
+		}
+		return '<span class="zmai-status-badge zmai-status-none">&mdash;</span>';
+	}
+
+	/**
+	 * Add local-avatar and blocked-avatar filter views to users.php for site administrators.
+	 *
+	 * @param array<string,string> $views Existing Users list views.
+	 * @return array<string,string>
+	 */
+	public function add_users_views( $views ) {
+		if ( is_network_admin() || is_user_admin() || ! current_user_can( 'manage_options' ) || ! is_array( $views ) ) {
+			return $views;
+		}
+		$active = $this->requested_users_avatar_filter();
+		if ( '' !== $active && isset( $views['all'] ) ) {
+			$views['all'] = str_replace( array( ' class="current"', ' aria-current="page"' ), '', $views['all'] );
+		}
+
+		$local_count   = $this->count_users_for_filter( 'local' );
+		$blocked_count = $this->count_users_for_filter( 'blocked' );
+
+		$local_url             = add_query_arg( 'zmai_avatar_filter', 'local', admin_url( 'users.php' ) );
+		$views['zmai_local']   = sprintf(
+			'<a href="%1$s"%2$s>%3$s <span class="count">(%4$s)</span></a>',
+			esc_url( $local_url ),
+			'local' === $active ? ' class="current" aria-current="page"' : '',
+			esc_html__( 'Has local avatar', 'author-or-user-image' ),
+			esc_html( number_format_i18n( $local_count ) )
+		);
+		$blocked_url           = add_query_arg( 'zmai_avatar_filter', 'blocked', admin_url( 'users.php' ) );
+		$views['zmai_blocked'] = sprintf(
+			'<a href="%1$s"%2$s>%3$s <span class="count">(%4$s)</span></a>',
+			esc_url( $blocked_url ),
+			'blocked' === $active ? ' class="current" aria-current="page"' : '',
+			esc_html__( 'Avatar blocked', 'author-or-user-image' ),
+			esc_html( number_format_i18n( $blocked_count ) )
+		);
+
+		return $views;
+	}
+
+	/**
+	 * Apply the optional avatar filter only to the core WP_Users_List_Table query.
+	 *
+	 * @param array $args WP_User_Query arguments from WP_Users_List_Table.
+	 * @return array
+	 */
+	public function filter_users_list_query( $args ) {
+		if ( is_network_admin() || is_user_admin() || ! current_user_can( 'manage_options' ) || ! is_array( $args ) ) {
+			return $args;
+		}
+		$filter = $this->requested_users_avatar_filter();
+		if ( '' === $filter ) {
+			return $args;
+		}
+		$clause             = $this->users_filter_meta_query( $filter );
+		$existing           = isset( $args['meta_query'] ) && is_array( $args['meta_query'] ) ? $args['meta_query'] : array();
+		$args['meta_query'] = $existing ? array( // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- Administrator-only Users list view filter.
+			'relation' => 'AND',
+			$existing,
+			$clause,
+		) : $clause;
+		return $args;
+	}
+
+	/**
+	 * Return the allowlisted users.php avatar filter slug, or empty string.
+	 *
+	 * @return string
+	 */
+	private function requested_users_avatar_filter() {
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only users.php list filter view.
+		$raw = isset( $_GET['zmai_avatar_filter'] ) && is_string( $_GET['zmai_avatar_filter'] ) ? sanitize_key( wp_unslash( $_GET['zmai_avatar_filter'] ) ) : '';
+		return in_array( $raw, array( 'local', 'blocked' ), true ) ? $raw : '';
+	}
+
+	/**
+	 * Build the site-scoped meta_query clause for one users.php avatar filter view.
+	 *
+	 * @param string $filter 'local' or 'blocked'.
+	 * @return array
+	 */
+	private function users_filter_meta_query( $filter ) {
+		$blocked_key  = Image_Store::user_meta_key( Image_Store::BLOCKED_META );
+		$user_key     = Image_Store::user_meta_key( Image_Store::USER_META );
+		$migrated_key = Image_Store::user_meta_key( Image_Store::MIGRATED_USER_META );
+
+		if ( 'blocked' === $filter ) {
+			return array(
+				array(
+					'key'   => $blocked_key,
+					'value' => 1,
+				),
+			);
+		}
+
+		// Local avatar view: active explicit attachment OR (no explicit choice AND migrated attachment), excluding blocked users.
+		return array(
+			'relation' => 'AND',
+			array(
+				'relation' => 'OR',
+				array(
+					'key'     => $user_key,
+					'value'   => 0,
+					'compare' => '>',
+					'type'    => 'NUMERIC',
+				),
+				array(
+					'relation' => 'AND',
+					array(
+						'key'     => $user_key,
+						'compare' => 'NOT EXISTS',
+					),
+					array(
+						'key'     => $migrated_key,
+						'value'   => 0,
+						'compare' => '>',
+						'type'    => 'NUMERIC',
+					),
+				),
+			),
+			array(
+				'relation' => 'OR',
+				array(
+					'key'     => $blocked_key,
+					'compare' => 'NOT EXISTS',
+				),
+				array(
+					'key'     => $blocked_key,
+					'value'   => 1,
+					'compare' => '!=',
+				),
+			),
+		);
+	}
+
+	/**
+	 * Count site members matching a users.php avatar filter view.
+	 *
+	 * @param string $filter 'local' or 'blocked'.
+	 * @return int
+	 */
+	private function count_users_for_filter( $filter ) {
+		$query = new \WP_User_Query(
+			array(
+				'blog_id'     => get_current_blog_id(),
+				'fields'      => 'ID',
+				'number'      => 1,
+				'count_total' => true,
+				'meta_query'  => $this->users_filter_meta_query( $filter ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- Administrator-only Users list view badge count.
+			)
+		);
+		return (int) $query->get_total();
 	}
 
 	/**
@@ -133,7 +362,7 @@ final class Admin {
 				<div class="zmai-card">
 					<h2><?php esc_html_e( 'Site default avatar', 'author-or-user-image' ); ?></h2>
 					<div class="zmai-avatar-controls">
-						<p><?php esc_html_e( 'This image is used when a registered user has not uploaded one.', 'author-or-user-image' ); ?></p>
+						<p><?php esc_html_e( 'This image is used when a registered user has not uploaded one and no role default matches.', 'author-or-user-image' ); ?></p>
 						<div class="zmai-avatar-current">
 							<?php $this->render_avatar_preview( 0, true ); ?>
 							<?php if ( $this->store->get_url( 0, $this->store->get_size() ) ) : ?>
@@ -143,7 +372,73 @@ final class Admin {
 						<?php $this->render_upload_form( 'default_avatar', true ); ?>
 					</div>
 				</div>
+
+				<?php $this->render_role_defaults_card(); ?>
 			<?php endif; ?>
+		</div>
+		<?php
+	}
+
+	/**
+	 * Render per-role default avatar upload and removal controls for administrators.
+	 *
+	 * @return void
+	 */
+	private function render_role_defaults_card() {
+		$roles    = wp_roles()->roles;
+		$defaults = $this->store->get_role_defaults();
+		$size     = $this->store->get_size();
+		if ( ! is_array( $roles ) ) {
+			$roles = array();
+		}
+		?>
+		<div class="zmai-card">
+			<h2><?php esc_html_e( 'Default avatars by role', 'author-or-user-image' ); ?></h2>
+			<div class="zmai-avatar-controls">
+				<p><?php esc_html_e( 'Optional default images used for members of specific roles before falling back to the site default.', 'author-or-user-image' ); ?></p>
+				<div class="zmai-role-defaults-list">
+					<?php foreach ( $roles as $slug => $role_info ) : ?>
+						<?php
+						if ( ! $this->store->is_valid_role_slug( $slug ) ) {
+							continue;
+						}
+						$role_label = isset( $role_info['name'] ) ? translate_user_role( $role_info['name'] ) : $slug;
+						$role_url   = isset( $defaults[ $slug ] ) ? $this->store->get_role_default_url( $slug, $size ) : '';
+						$input_id   = 'zmai-role-avatar-' . $slug;
+						?>
+						<div class="zmai-role-default-row">
+							<h3><?php echo esc_html( $role_label ); ?></h3>
+							<div class="zmai-avatar-current">
+								<?php if ( $role_url ) : ?>
+									<img class="zmai-avatar-preview" src="<?php echo esc_url( $role_url ); ?>" alt="<?php echo esc_attr( sprintf( /* translators: %s: WordPress role label. */ __( 'Default avatar for %s', 'author-or-user-image' ), $role_label ) ); ?>" width="<?php echo absint( $size ); ?>" height="<?php echo absint( $size ); ?>">
+									<form class="zmai-form" method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
+										<input type="hidden" name="action" value="zmai_remove_role_avatar">
+										<input type="hidden" name="avatar_role" value="<?php echo esc_attr( $slug ); ?>">
+										<?php wp_nonce_field( 'zmai_remove_role_avatar_' . $slug ); ?>
+										<?php submit_button( __( 'Remove image', 'author-or-user-image' ), 'secondary', 'zmai_remove_role_' . $slug, false ); ?>
+									</form>
+								<?php else : ?>
+									<p class="description"><?php esc_html_e( 'Uses site default.', 'author-or-user-image' ); ?></p>
+								<?php endif; ?>
+							</div>
+							<form class="zmai-form zmai-upload-form" method="post" action="<?php echo esc_url( add_query_arg( 'action', 'zmai_save_role_avatar', admin_url( 'admin-post.php' ) ) ); ?>" enctype="multipart/form-data">
+								<input type="hidden" name="action" value="zmai_save_role_avatar">
+								<input type="hidden" name="avatar_role" value="<?php echo esc_attr( $slug ); ?>">
+								<input type="hidden" name="zmai_crop_x" value="">
+								<input type="hidden" name="zmai_crop_y" value="">
+								<input type="hidden" name="zmai_crop_zoom" value="">
+								<?php wp_nonce_field( 'zmai_save_role_avatar_' . $slug ); ?>
+								<label for="<?php echo esc_attr( $input_id ); ?>"><?php esc_html_e( 'Choose an image', 'author-or-user-image' ); ?></label>
+								<div class="zmai-upload-actions">
+									<input id="<?php echo esc_attr( $input_id ); ?>" name="role_avatar" type="file" accept="image/jpeg,image/png,image/webp" data-zmai-crop-input required>
+									<?php submit_button( __( 'Upload image', 'author-or-user-image' ), 'secondary', 'role_avatar_submit_' . $slug, false ); ?>
+								</div>
+								<div class="zmai-crop-mount" data-zmai-crop-mount hidden></div>
+							</form>
+						</div>
+					<?php endforeach; ?>
+				</div>
+			</div>
 		</div>
 		<?php
 	}
@@ -183,16 +478,20 @@ final class Admin {
 		<form class="zmai-form zmai-upload-form" method="post" action="<?php echo esc_url( add_query_arg( 'action', 'zmai_save_avatar', admin_url( 'admin-post.php' ) ) ); ?>" enctype="multipart/form-data">
 			<input type="hidden" name="action" value="zmai_save_avatar">
 			<input type="hidden" name="avatar_type" value="<?php echo $is_default ? 'default' : 'user'; ?>">
+			<input type="hidden" name="zmai_crop_x" value="">
+			<input type="hidden" name="zmai_crop_y" value="">
+			<input type="hidden" name="zmai_crop_zoom" value="">
 			<?php wp_nonce_field( 'zmai_save_avatar' ); ?>
 			<label for="<?php echo esc_attr( $field ); ?>"><?php esc_html_e( 'Choose an image', 'author-or-user-image' ); ?></label>
 			<div class="zmai-upload-actions">
-				<input id="<?php echo esc_attr( $field ); ?>" name="<?php echo esc_attr( $field ); ?>" type="file" accept="image/jpeg,image/png,image/webp" aria-describedby="<?php echo esc_attr( $field . '-limits' ); ?>" required>
+				<input id="<?php echo esc_attr( $field ); ?>" name="<?php echo esc_attr( $field ); ?>" type="file" accept="image/jpeg,image/png,image/webp" aria-describedby="<?php echo esc_attr( $field . '-limits' ); ?>" data-zmai-crop-input required>
 				<?php submit_button( __( 'Upload image', 'author-or-user-image' ), 'primary', $field . '_submit', false ); ?>
 			</div>
+			<div class="zmai-crop-mount" data-zmai-crop-mount hidden></div>
 			<p id="<?php echo esc_attr( $field . '-limits' ); ?>" class="description"><?php esc_html_e( 'Choose a JPEG, PNG or static WebP up to 4096 × 4096 pixels. The limit is 8 MiB or your site’s upload limit, whichever is lower.', 'author-or-user-image' ); ?></p>
 			<details>
 				<summary><?php esc_html_e( 'How images are processed', 'author-or-user-image' ); ?></summary>
-				<p class="description"><?php esc_html_e( 'New avatars use a centered square without upscaling. Sanitized uncropped originals remain in the Media Library. New files remove photo metadata while retaining ICC color profiles. Previously uploaded originals keep metadata until re-uploaded. JPEG processing requires server EXIF support.', 'author-or-user-image' ); ?></p>
+				<p class="description"><?php esc_html_e( 'New avatars generate square 1× and 2× high-DPI renditions using your selected crop (centered by default), without upscaling. Sanitized uncropped originals are stored as WordPress attachments and hidden from the Media Library by default. New files remove photo metadata while retaining ICC color profiles. Previously uploaded originals keep metadata until re-uploaded. JPEG processing requires server EXIF support.', 'author-or-user-image' ); ?></p>
 			</details>
 		</form>
 		<?php
@@ -224,12 +523,24 @@ final class Admin {
 		$this->reject_oversized_upload();
 		$type = $this->validate_avatar_request( 'zmai_save_avatar' );
 
+		$crop = Image_Processor::parse_crop(
+			// phpcs:ignore WordPress.Security.NonceVerification.Missing,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Nonce verified by validate_avatar_request(); strictly validated by Image_Processor::parse_crop().
+			isset( $_POST['zmai_crop_x'] ) ? wp_unslash( $_POST['zmai_crop_x'] ) : null,
+			// phpcs:ignore WordPress.Security.NonceVerification.Missing,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Nonce verified by validate_avatar_request(); strictly validated by Image_Processor::parse_crop().
+			isset( $_POST['zmai_crop_y'] ) ? wp_unslash( $_POST['zmai_crop_y'] ) : null,
+			// phpcs:ignore WordPress.Security.NonceVerification.Missing,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Nonce verified by validate_avatar_request(); strictly validated by Image_Processor::parse_crop().
+			isset( $_POST['zmai_crop_zoom'] ) ? wp_unslash( $_POST['zmai_crop_zoom'] ) : null
+		);
+		if ( is_wp_error( $crop ) ) {
+			$this->redirect( 'upload-error', $crop->get_error_code() );
+		}
+
 		$user_id = get_current_user_id();
 		if ( 'default' === $type ) {
 			if ( ! current_user_can( 'manage_options' ) ) {
 				wp_die( esc_html__( 'You are not allowed to change the default avatar.', 'author-or-user-image' ), '', array( 'response' => 403 ) );
 			}
-			$result = $this->store->save_upload( 'default_avatar', 0 );
+			$result = $this->store->save_upload( 'default_avatar', 0, false, $crop );
 		} else {
 			if ( ! $this->policy->can_upload( $user_id ) ) {
 				if ( $this->is_front_request() ) {
@@ -237,7 +548,7 @@ final class Admin {
 				}
 				wp_die( esc_html__( 'Local avatar uploads are disabled for your account.', 'author-or-user-image' ), '', array( 'response' => 403 ) );
 			}
-			$result = $this->store->save_upload( 'user_avatar', $user_id );
+			$result = $this->store->save_upload( 'user_avatar', $user_id, false, $crop );
 		}
 
 		if ( is_wp_error( $result ) ) {
@@ -247,6 +558,72 @@ final class Admin {
 			$this->redirect( 'upload-error', $result->get_error_code() );
 		}
 		$this->redirect( 'uploaded' );
+	}
+
+	/**
+	 * Process a per-role default avatar upload for administrators.
+	 *
+	 * @return void
+	 */
+	public function save_role_avatar() {
+		$this->reject_oversized_upload();
+		if ( ! isset( $_SERVER['REQUEST_METHOD'] ) || 'POST' !== $_SERVER['REQUEST_METHOD'] ) {
+			wp_die( esc_html__( 'A POST request is required.', 'author-or-user-image' ), '', array( 'response' => 405 ) );
+		}
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( esc_html__( 'You are not allowed to do that.', 'author-or-user-image' ), '', array( 'response' => 403 ) );
+		}
+		// phpcs:ignore WordPress.Security.NonceVerification.Missing,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Role slug is strictly validated by is_valid_role_slug() and identifies the role-specific nonce verified immediately below.
+		$role = isset( $_POST['avatar_role'] ) && is_string( $_POST['avatar_role'] ) ? wp_unslash( $_POST['avatar_role'] ) : '';
+		if ( ! $this->store->is_valid_role_slug( $role ) ) {
+			wp_die( esc_html__( 'The avatar request is invalid.', 'author-or-user-image' ), '', array( 'response' => 400 ) );
+		}
+		if ( ! isset( $_POST['_wpnonce'] ) || ! is_string( $_POST['_wpnonce'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['_wpnonce'] ) ), 'zmai_save_role_avatar_' . $role ) ) {
+			wp_die( esc_html__( 'The security check failed. Reload the page and try again.', 'author-or-user-image' ), '', array( 'response' => 403 ) );
+		}
+		$crop = Image_Processor::parse_crop(
+			// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Strictly validated by Image_Processor::parse_crop().
+			isset( $_POST['zmai_crop_x'] ) ? wp_unslash( $_POST['zmai_crop_x'] ) : null,
+			// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Strictly validated by Image_Processor::parse_crop().
+			isset( $_POST['zmai_crop_y'] ) ? wp_unslash( $_POST['zmai_crop_y'] ) : null,
+			// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Strictly validated by Image_Processor::parse_crop().
+			isset( $_POST['zmai_crop_zoom'] ) ? wp_unslash( $_POST['zmai_crop_zoom'] ) : null
+		);
+		if ( is_wp_error( $crop ) ) {
+			$this->redirect( 'upload-error', $crop->get_error_code() );
+		}
+		$result = $this->store->save_role_default_upload( 'role_avatar', $role, $crop );
+		if ( is_wp_error( $result ) ) {
+			$this->redirect( 'upload-error', $result->get_error_code() );
+		}
+		$this->redirect( 'uploaded' );
+	}
+
+	/**
+	 * Process a per-role default avatar removal for administrators.
+	 *
+	 * @return void
+	 */
+	public function remove_role_avatar() {
+		if ( ! isset( $_SERVER['REQUEST_METHOD'] ) || 'POST' !== $_SERVER['REQUEST_METHOD'] ) {
+			wp_die( esc_html__( 'A POST request is required.', 'author-or-user-image' ), '', array( 'response' => 405 ) );
+		}
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( esc_html__( 'You are not allowed to do that.', 'author-or-user-image' ), '', array( 'response' => 403 ) );
+		}
+		// phpcs:ignore WordPress.Security.NonceVerification.Missing,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Role slug is strictly validated by is_valid_role_slug() and identifies the role-specific nonce verified immediately below.
+		$role = isset( $_POST['avatar_role'] ) && is_string( $_POST['avatar_role'] ) ? wp_unslash( $_POST['avatar_role'] ) : '';
+		if ( ! $this->store->is_valid_role_slug( $role ) ) {
+			wp_die( esc_html__( 'The avatar request is invalid.', 'author-or-user-image' ), '', array( 'response' => 400 ) );
+		}
+		if ( ! isset( $_POST['_wpnonce'] ) || ! is_string( $_POST['_wpnonce'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['_wpnonce'] ) ), 'zmai_remove_role_avatar_' . $role ) ) {
+			wp_die( esc_html__( 'The security check failed. Reload the page and try again.', 'author-or-user-image' ), '', array( 'response' => 403 ) );
+		}
+		$result = $this->store->delete_role_default_avatar( $role );
+		if ( is_wp_error( $result ) ) {
+			$this->redirect( 'remove-error', $result->get_error_code() );
+		}
+		$this->redirect( 'removed' );
 	}
 
 	/**
@@ -553,6 +930,7 @@ final class Admin {
 	 */
 	private function render_settings() {
 		$policy      = $this->policy->get_policy();
+		$local_mode  = $this->fallback->get_mode();
 		$delete_data = (bool) get_option( Image_Store::DELETE_DATA_OPTION, false );
 		?>
 		<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
@@ -571,8 +949,17 @@ final class Admin {
 					</td>
 				</tr>
 				<tr>
+					<th scope="row"><?php esc_html_e( 'Local-only mode (disable Gravatar)', 'author-or-user-image' ); ?></th>
+					<td>
+						<label><input type="radio" name="local_only_mode" value="off" <?php checked( 'off', $local_mode ); ?>> <?php esc_html_e( 'Off — allow WordPress / Gravatar fallback for guests and users without a local default', 'author-or-user-image' ); ?></label><br>
+						<label><input type="radio" name="local_only_mode" value="default" <?php checked( 'default', $local_mode ); ?>> <?php esc_html_e( 'Local silhouette — never call Gravatar; serve role/site default or a local neutral silhouette SVG', 'author-or-user-image' ); ?></label><br>
+						<label><input type="radio" name="local_only_mode" value="initials" <?php checked( 'initials', $local_mode ); ?>> <?php esc_html_e( 'Local initials — never call Gravatar; serve role/site default or a local SVG initials avatar from public display names', 'author-or-user-image' ); ?></label>
+						<p class="description"><?php esc_html_e( 'When enabled, no requests are sent to Gravatar. Sites that restrict public REST API access should allowlist author-or-user-image/v1/initials or use Local silhouette.', 'author-or-user-image' ); ?></p>
+					</td>
+				</tr>
+				<tr>
 					<th scope="row"><label for="zmai-avatar-size"><?php esc_html_e( 'Avatar image size', 'author-or-user-image' ); ?></label></th>
-					<td><input id="zmai-avatar-size" name="avatar_size" type="number" class="small-text" min="32" max="1024" value="<?php echo esc_attr( $this->store->get_size() ); ?>"> <span><?php esc_html_e( 'pixels square', 'author-or-user-image' ); ?></span><p class="description"><?php esc_html_e( 'New uploads receive a centered square at this maximum size, without upscaling. Existing avatars are not regenerated. Sanitized uncropped originals remain available in the Media Library. Previously uploaded originals keep metadata until re-uploaded.', 'author-or-user-image' ); ?></p></td>
+					<td><input id="zmai-avatar-size" name="avatar_size" type="number" class="small-text" min="32" max="1024" value="<?php echo esc_attr( $this->store->get_size() ); ?>"> <span><?php esc_html_e( 'pixels square', 'author-or-user-image' ); ?></span><p class="description"><?php esc_html_e( 'New uploads receive square 1× and 2× high-DPI renditions at up to this size (2× capped at 1024px), without upscaling. Run "wp zmai regenerate" via WP-CLI to rebuild existing avatars. Sanitized uncropped originals are hidden from the Media Library by default (filterable via zmai_show_avatars_in_media_library).', 'author-or-user-image' ); ?></p></td>
 				</tr>
 				<tr>
 					<th scope="row"><?php esc_html_e( 'Uninstall behavior', 'author-or-user-image' ); ?></th>
@@ -602,6 +989,7 @@ final class Admin {
 		$scope_labels = array(
 			'migration' => __( 'Migration coordinator', 'author-or-user-image' ),
 			'blocks'    => __( 'Block list', 'author-or-user-image' ),
+			'roles'     => __( 'Role default avatars', 'author-or-user-image' ),
 			'default'   => __( 'Default avatar', 'author-or-user-image' ),
 			'user'      => __( 'User avatar', 'author-or-user-image' ),
 			'unknown'   => __( 'Unknown', 'author-or-user-image' ),
@@ -659,6 +1047,17 @@ final class Admin {
 		}
 		check_admin_referer( 'zmai_save_settings' );
 
+		$has_local_mode = isset( $_POST['local_only_mode'] );
+		$local_mode     = '';
+		if ( $has_local_mode ) {
+			// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Strict allowlist check follows immediately without coercion.
+			$raw_local_mode = wp_unslash( $_POST['local_only_mode'] );
+			if ( ! is_string( $raw_local_mode ) || ! in_array( $raw_local_mode, Local_Fallback::MODES, true ) ) {
+				$this->redirect_manage( 'operation-error', 'settings' );
+			}
+			$local_mode = $raw_local_mode;
+		}
+
 		if ( isset( $_POST['upload_policy_mode'] ) || isset( $_POST['upload_policy_roles'] ) ) {
 			// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- The policy service strictly validates the complete untrusted structure rather than normalizing malformed roles.
 			$input  = array(
@@ -669,6 +1068,13 @@ final class Admin {
 			);
 			$result = $this->policy->save_policy( $input );
 			if ( is_wp_error( $result ) ) {
+				$this->redirect_manage( 'operation-error', 'settings' );
+			}
+		}
+
+		if ( $has_local_mode ) {
+			$saved_local = $this->fallback->save_mode( $local_mode );
+			if ( is_wp_error( $saved_local ) ) {
 				$this->redirect_manage( 'operation-error', 'settings' );
 			}
 		}
@@ -796,6 +1202,8 @@ final class Admin {
 			'zmai_upload_missing'          => __( 'Choose an image file to upload.', 'author-or-user-image' ),
 			'zmai_upload_provenance'       => __( 'Choose a newly uploaded image.', 'author-or-user-image' ),
 			'zmai_invalid_policy'          => __( 'Choose a valid upload policy and known site roles.', 'author-or-user-image' ),
+			'zmai_invalid_role'            => __( 'Choose a known site role.', 'author-or-user-image' ),
+			'zmai_invalid_crop'            => __( 'Choose a valid crop focal point and zoom level.', 'author-or-user-image' ),
 			'zmai_busy'                    => __( 'Avatar data is busy or unavailable. Please retry.', 'author-or-user-image' ),
 			'zmai_invalid_user'            => __( 'The selected user account does not exist.', 'author-or-user-image' ),
 			'zmai_user_not_found'          => __( 'The requested user was not found.', 'author-or-user-image' ),

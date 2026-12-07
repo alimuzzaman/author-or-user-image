@@ -3,7 +3,9 @@
 Avatar uploads, imports, replacements and removals use a database option lock for
 one owner in one site's Media Library. The options table supplies site scope.
 `zmai_avatar_lock_user_<ID>` and `zmai_avatar_lock_default` identify distinct
-owners. Operations changing block state acquire `zmai_avatar_lock_blocks` first,
+owners. Per-role default avatar changes use the site-scoped mutex
+`zmai_avatar_lock_roles` to serialize updates to `zmai_role_default_avatars` and
+cleanup of `role:<slug>` attachments. Operations changing block state acquire `zmai_avatar_lock_blocks` first,
 then the owner lock, so the shared rollback block list cannot lose another
 user's change. A normal WordPress `delete_user` keeps its owner lock through
 `deleted_user`. Network deletion must fence every existing site, including

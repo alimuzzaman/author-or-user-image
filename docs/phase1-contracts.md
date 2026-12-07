@@ -134,7 +134,8 @@ inventory and the fence; an exception without a recognized staged file does too.
 
 `Migration::with_migration_lock($callback)` returns callback result or WP_Error,
 uses the existing migration mutex and reports exact-token release failures.
-Lock order is migration then owner, or blocks then owner. Never reverse it.
+Lock order is migration then owner, or blocks then owner. Per-role default
+mutations use the single site-scoped `zmai_avatar_lock_roles` mutex. Never reverse lock order.
 
 ## Reserved phase 2 schemas
 

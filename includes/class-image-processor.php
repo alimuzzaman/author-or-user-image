@@ -126,15 +126,172 @@ final class Image_Processor {
 	}
 
 	/**
-	 * Create and verify a centered square rendition beside a local source.
+	 * Strictly parse optional focal-point and zoom crop parameters.
 	 *
-	 * @param string $path Local image file path.
-	 * @param int    $size Maximum square side in pixels; smaller sources stay small.
+	 * Returns null when all three values are omitted/empty or equal to the exact
+	 * default center crop (x=0.5, y=0.5, zoom=1.0). Rejects partial triples,
+	 * non-scalar values, scientific notation, non-finite numbers, and out-of-range values.
+	 *
+	 * @param mixed $raw_x    Optional horizontal focal fraction (0.0 to 1.0).
+	 * @param mixed $raw_y    Optional vertical focal fraction (0.0 to 1.0).
+	 * @param mixed $raw_zoom Optional zoom factor (1.0 to 3.0).
+	 * @return array{x:float,y:float,zoom:float}|null|WP_Error
+	 */
+	public static function parse_crop( $raw_x = null, $raw_y = null, $raw_zoom = null ) {
+		$empty_x    = null === $raw_x || '' === $raw_x;
+		$empty_y    = null === $raw_y || '' === $raw_y;
+		$empty_zoom = null === $raw_zoom || '' === $raw_zoom;
+
+		if ( $empty_x && $empty_y && $empty_zoom ) {
+			return null;
+		}
+		if ( $empty_x || $empty_y || $empty_zoom ) {
+			return self::error( 'zmai_invalid_crop', __( 'Choose a valid crop focal point and zoom level.', 'author-or-user-image' ) );
+		}
+
+		$x    = self::parse_crop_number( $raw_x, 0.0, 1.0 );
+		$y    = self::parse_crop_number( $raw_y, 0.0, 1.0 );
+		$zoom = self::parse_crop_number( $raw_zoom, 1.0, 3.0 );
+
+		if ( null === $x || null === $y || null === $zoom ) {
+			return self::error( 'zmai_invalid_crop', __( 'Choose a valid crop focal point and zoom level.', 'author-or-user-image' ) );
+		}
+
+		if ( 0.5 === $x && 0.5 === $y && 1.0 === $zoom ) {
+			return null;
+		}
+
+		return array(
+			'x'    => $x,
+			'y'    => $y,
+			'zoom' => $zoom,
+		);
+	}
+
+	/**
+	 * Validate a stored crop metadata array safely without throwing.
+	 *
+	 * @param mixed $crop Stored crop array.
+	 * @return array{x:float,y:float,zoom:float}|null
+	 */
+	public static function normalize_stored_crop( $crop ) {
+		if ( ! is_array( $crop ) || ! isset( $crop['x'], $crop['y'], $crop['zoom'] ) ) {
+			return null;
+		}
+		$parsed = self::parse_crop( $crop['x'], $crop['y'], $crop['zoom'] );
+		return is_array( $parsed ) ? $parsed : null;
+	}
+
+	/**
+	 * Parse one bounded finite crop coordinate or zoom value.
+	 *
+	 * @param mixed $raw Raw input value.
+	 * @param float $min Inclusive minimum.
+	 * @param float $max Inclusive maximum.
+	 * @return float|null
+	 */
+	private static function parse_crop_number( $raw, $min, $max ) {
+		if ( is_bool( $raw ) || is_array( $raw ) || is_object( $raw ) ) {
+			return null;
+		}
+		if ( is_int( $raw ) || is_float( $raw ) ) {
+			$val = (float) $raw;
+		} elseif ( is_string( $raw ) ) {
+			$trimmed = trim( $raw );
+			if ( '' === $trimmed || strlen( $trimmed ) > 16 || 1 !== preg_match( '/^(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)$/D', $trimmed ) ) {
+				return null;
+			}
+			$val = (float) $trimmed;
+		} else {
+			return null;
+		}
+
+		if ( ! is_finite( $val ) || $val < $min || $val > $max ) {
+			return null;
+		}
+
+		return round( $val, 4 );
+	}
+
+	/**
+	 * Compute the integer square crop box for oriented source dimensions.
+	 *
+	 * Preserves exact floor((dimension - side) / 2) math for default center crops.
+	 *
+	 * @param int                                    $width  Oriented source width in pixels.
+	 * @param int                                    $height Oriented source height in pixels.
+	 * @param array{x:float,y:float,zoom:float}|null $crop   Optional validated crop descriptor.
+	 * @return array{x:int,y:int,side:int}
+	 */
+	public static function compute_crop_box( $width, $height, $crop = null ) {
+		$width       = max( 1, (int) $width );
+		$height      = max( 1, (int) $height );
+		$source_side = min( $width, $height );
+
+		if ( ! is_array( $crop ) || ( 0.5 === (float) $crop['x'] && 0.5 === (float) $crop['y'] && 1.0 === (float) $crop['zoom'] ) ) {
+			return array(
+				'x'    => (int) floor( ( $width - $source_side ) / 2 ),
+				'y'    => (int) floor( ( $height - $source_side ) / 2 ),
+				'side' => $source_side,
+			);
+		}
+
+		$zoom      = max( 1.0, min( 3.0, (float) $crop['zoom'] ) );
+		$focal_x   = max( 0.0, min( 1.0, (float) $crop['x'] ) );
+		$focal_y   = max( 0.0, min( 1.0, (float) $crop['y'] ) );
+		$min_side  = min( 32, $source_side );
+		$crop_side = max( 1, max( $min_side, min( $source_side, (int) round( $source_side / $zoom ) ) ) );
+		$crop_x    = (int) round( ( $focal_x * $width ) - ( $crop_side / 2 ) );
+		$crop_y    = (int) round( ( $focal_y * $height ) - ( $crop_side / 2 ) );
+		$crop_x    = max( 0, min( $width - $crop_side, $crop_x ) );
+		$crop_y    = max( 0, min( $height - $crop_side, $crop_y ) );
+
+		return array(
+			'x'    => $crop_x,
+			'y'    => $crop_y,
+			'side' => $crop_side,
+		);
+	}
+
+	/**
+	 * Create and verify a square rendition beside a local source.
+	 *
+	 * @param string                                 $path Local image file path.
+	 * @param int                                    $size Maximum square side in pixels; smaller sources stay small.
+	 * @param array{x:float,y:float,zoom:float}|null $crop Optional validated focal-point and zoom descriptor.
 	 * @return array{path:string,file:string,width:int,height:int,mime-type:string,filesize:int}|WP_Error Saved rendition.
 	 */
-	public static function create_square( $path, $size ) {
+	public static function create_square( $path, $size, $crop = null ) {
 		if ( ! is_int( $size ) || $size < 1 || $size > 1024 ) {
 			return self::error( 'zmai_invalid_image_size', __( 'Choose a square image size between 1 and 1024 pixels.', 'author-or-user-image' ) );
+		}
+		$batch = self::create_squares( $path, array( 'zmai-avatar' => $size ), $crop );
+		if ( is_wp_error( $batch ) ) {
+			return $batch;
+		}
+		return $batch['zmai-avatar'];
+	}
+
+	/**
+	 * Create and verify one or more square renditions from a single image decode.
+	 *
+	 * Targets are generated from largest to smallest so the oriented source is
+	 * decoded and cropped once, and any failure cleans up every file created in
+	 * this batch (all-or-nothing).
+	 *
+	 * @param string                                 $path  Local image file path.
+	 * @param array<string,int>                      $sizes Map of size key => max side (1..1024).
+	 * @param array{x:float,y:float,zoom:float}|null $crop  Optional validated focal-point and zoom descriptor.
+	 * @return array<string,array{path:string,file:string,width:int,height:int,mime-type:string,filesize:int}>|WP_Error
+	 */
+	public static function create_squares( $path, array $sizes, $crop = null ) {
+		if ( ! $sizes ) {
+			return self::error( 'zmai_invalid_image_size', __( 'Choose a square image size between 1 and 1024 pixels.', 'author-or-user-image' ) );
+		}
+		foreach ( $sizes as $key => $size ) {
+			if ( ! is_string( $key ) || '' === $key || ! is_int( $size ) || $size < 1 || $size > 1024 ) {
+				return self::error( 'zmai_invalid_image_size', __( 'Choose a square image size between 1 and 1024 pixels.', 'author-or-user-image' ) );
+			}
 		}
 
 		$validated = self::validate_local_image( $path, is_string( $path ) ? wp_basename( $path ) : '' );
@@ -146,7 +303,7 @@ final class Image_Processor {
 			return self::error( 'zmai_jpeg_exif_unavailable', __( 'JPEG processing is unavailable because this server lacks EXIF support.', 'author-or-user-image' ) );
 		}
 
-		$output_path = '';
+		$created_paths = array();
 		try {
 			$directory      = dirname( $validated['path'] );
 			$real_directory = realpath( $directory );
@@ -170,82 +327,102 @@ final class Image_Processor {
 				return self::error( 'zmai_image_editor', __( 'The image dimensions could not be read.', 'author-or-user-image' ) );
 			}
 
-			$width       = (int) $dimensions['width'];
-			$height      = (int) $dimensions['height'];
-			$source_side = min( $width, $height );
-			$output_side = min( $size, $source_side );
-			$crop_x      = (int) floor( ( $width - $source_side ) / 2 );
-			$crop_y      = (int) floor( ( $height - $source_side ) / 2 );
-			$cropped     = $editor->crop( $crop_x, $crop_y, $source_side, $source_side, $output_side, $output_side, false );
-			if ( is_wp_error( $cropped ) || true !== $cropped ) {
-				return self::error( 'zmai_image_editor', __( 'The image could not be cropped.', 'author-or-user-image' ) );
-			}
+			$box = self::compute_crop_box( (int) $dimensions['width'], (int) $dimensions['height'], $crop );
 
 			$extension = self::extension_for_mime( $validated['type'] );
 			if ( ! $extension ) {
 				return self::error( 'zmai_invalid_image', __( 'The image type is not supported.', 'author-or-user-image' ) );
 			}
 
-			$basename    = 'zmai-avatar-' . str_replace( '-', '', wp_generate_uuid4() ) . '.' . $extension;
-			$output_path = '';
-			$saved       = self::with_unique_filename_file_list(
-				static function () use ( $editor, $real_directory, $basename, $validated, &$output_path ) {
-					$unique_name = wp_unique_filename( $real_directory, $basename );
-					$output_path = trailingslashit( $real_directory ) . $unique_name;
-					// Keep this save in its validated format, without changing other media saves.
-					$pin_format = static function () {
-						return array();
-					};
-					add_filter( 'image_editor_output_format', $pin_format, PHP_INT_MAX );
-					try {
-						return $editor->save( $output_path, $validated['type'] );
-					} finally {
-						remove_filter( 'image_editor_output_format', $pin_format, PHP_INT_MAX );
+			// Order requested sizes descending so we crop once to the largest side, then resize down.
+			$ordered = $sizes;
+			arsort( $ordered, SORT_NUMERIC );
+
+			$results   = array();
+			$cropped   = false;
+			$prev_side = 0;
+
+			foreach ( $ordered as $size_key => $max_side ) {
+				$output_side = min( $max_side, $box['side'] );
+				if ( ! $cropped ) {
+					$op = $editor->crop( $box['x'], $box['y'], $box['side'], $box['side'], $output_side, $output_side, false );
+					if ( is_wp_error( $op ) || true !== $op ) {
+						return self::batch_square_failure( $created_paths, __( 'The image could not be cropped.', 'author-or-user-image' ), 'zmai_image_editor' );
 					}
+					$cropped   = true;
+					$prev_side = $output_side;
+				} elseif ( $output_side < $prev_side ) {
+					$op = $editor->resize( $output_side, $output_side, false );
+					if ( is_wp_error( $op ) || true !== $op ) {
+						return self::batch_square_failure( $created_paths, __( 'The image could not be resized.', 'author-or-user-image' ), 'zmai_image_editor' );
+					}
+					$prev_side = $output_side;
 				}
-			);
-			$unique_name = basename( $output_path );
-			if ( is_wp_error( $saved ) || ! is_array( $saved ) ) {
-				return self::square_failure( $output_path, __( 'The square image could not be saved.', 'author-or-user-image' ) );
+
+				$basename    = 'zmai-avatar-' . str_replace( '-', '', wp_generate_uuid4() ) . '.' . $extension;
+				$output_path = '';
+				$saved       = self::with_unique_filename_file_list(
+					static function () use ( $editor, $real_directory, $basename, $validated, &$output_path, &$created_paths ) {
+						$unique_name     = wp_unique_filename( $real_directory, $basename );
+						$output_path     = trailingslashit( $real_directory ) . $unique_name;
+						$created_paths[] = $output_path;
+						// Keep this save in its validated format, without changing other media saves.
+						$pin_format = static function () {
+							return array();
+						};
+						add_filter( 'image_editor_output_format', $pin_format, PHP_INT_MAX );
+						try {
+							return $editor->save( $output_path, $validated['type'] );
+						} finally {
+							remove_filter( 'image_editor_output_format', $pin_format, PHP_INT_MAX );
+						}
+					}
+				);
+				$unique_name = basename( $output_path );
+				if ( is_wp_error( $saved ) || ! is_array( $saved ) ) {
+					return self::batch_square_failure( $created_paths, __( 'The square image could not be saved.', 'author-or-user-image' ) );
+				}
+
+				$saved_path = isset( $saved['path'] ) && is_string( $saved['path'] ) ? $saved['path'] : $output_path;
+				$real_saved = realpath( $saved_path );
+				if ( false === $real_saved || dirname( $real_saved ) !== $real_directory || basename( $real_saved ) !== $unique_name || ! self::is_regular_file( $real_saved ) ) {
+					return self::batch_square_failure( $created_paths, __( 'The saved image is outside its expected local directory.', 'author-or-user-image' ) );
+				}
+
+				clearstatcache( true, $real_saved );
+				$actual_size    = filesize( $real_saved );
+				$saved_info     = @getimagesize( $real_saved ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Partial editor writes are verified and removed below.
+				$actual_mime    = is_array( $saved_info ) && isset( $saved_info['mime'] ) ? $saved_info['mime'] : '';
+				$actual_width   = is_array( $saved_info ) && isset( $saved_info[0] ) ? (int) $saved_info[0] : 0;
+				$actual_height  = is_array( $saved_info ) && isset( $saved_info[1] ) ? (int) $saved_info[1] : 0;
+				$metadata_ok    = isset( $saved['width'], $saved['height'], $saved['mime-type'], $saved['filesize'] )
+					&& (int) $saved['width'] === $actual_width
+					&& (int) $saved['height'] === $actual_height
+					&& $saved['mime-type'] === $actual_mime
+					&& (int) $saved['filesize'] === $actual_size;
+				$orientation_ok = true;
+				if ( 'image/jpeg' === $actual_mime && function_exists( 'exif_read_data' ) ) {
+					$exif           = @exif_read_data( $real_saved ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Some valid JPEG encoders omit EXIF metadata.
+					$orientation_ok = empty( $exif['Orientation'] ) || 1 === (int) $exif['Orientation'];
+				}
+
+				if ( $actual_size < 1 || ! $metadata_ok || ! $orientation_ok || $actual_mime !== $validated['type'] || $actual_width !== $output_side || $actual_height !== $output_side ) {
+					return self::batch_square_failure( $created_paths, __( 'The saved square image failed its format, dimension, or metadata check.', 'author-or-user-image' ) );
+				}
+
+				$results[ $size_key ] = array(
+					'path'      => $real_saved,
+					'file'      => basename( $real_saved ),
+					'width'     => $actual_width,
+					'height'    => $actual_height,
+					'mime-type' => $actual_mime,
+					'filesize'  => (int) $actual_size,
+				);
 			}
 
-			$saved_path = isset( $saved['path'] ) && is_string( $saved['path'] ) ? $saved['path'] : $output_path;
-			$real_saved = realpath( $saved_path );
-			if ( false === $real_saved || dirname( $real_saved ) !== $real_directory || basename( $real_saved ) !== $unique_name || ! self::is_regular_file( $real_saved ) ) {
-				return self::square_failure( $output_path, __( 'The saved image is outside its expected local directory.', 'author-or-user-image' ) );
-			}
-
-			clearstatcache( true, $real_saved );
-			$actual_size    = filesize( $real_saved );
-			$saved_info     = @getimagesize( $real_saved ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Partial editor writes are verified and removed below.
-			$actual_mime    = is_array( $saved_info ) && isset( $saved_info['mime'] ) ? $saved_info['mime'] : '';
-			$actual_width   = is_array( $saved_info ) && isset( $saved_info[0] ) ? (int) $saved_info[0] : 0;
-			$actual_height  = is_array( $saved_info ) && isset( $saved_info[1] ) ? (int) $saved_info[1] : 0;
-			$metadata_ok    = isset( $saved['width'], $saved['height'], $saved['mime-type'], $saved['filesize'] )
-				&& (int) $saved['width'] === $actual_width
-				&& (int) $saved['height'] === $actual_height
-				&& $saved['mime-type'] === $actual_mime
-				&& (int) $saved['filesize'] === $actual_size;
-			$orientation_ok = true;
-			if ( 'image/jpeg' === $actual_mime && function_exists( 'exif_read_data' ) ) {
-				$exif           = @exif_read_data( $real_saved ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Some valid JPEG encoders omit EXIF metadata.
-				$orientation_ok = empty( $exif['Orientation'] ) || 1 === (int) $exif['Orientation'];
-			}
-
-			if ( $actual_size < 1 || ! $metadata_ok || ! $orientation_ok || $actual_mime !== $validated['type'] || $actual_width !== $output_side || $actual_height !== $output_side ) {
-				return self::square_failure( $output_path, __( 'The saved square image failed its format, dimension, or metadata check.', 'author-or-user-image' ) );
-			}
-
-			return array(
-				'path'      => $real_saved,
-				'file'      => basename( $real_saved ),
-				'width'     => $actual_width,
-				'height'    => $actual_height,
-				'mime-type' => $actual_mime,
-				'filesize'  => (int) $actual_size,
-			);
+			return $results;
 		} catch ( \Throwable $error ) {
-			return self::square_failure( $output_path, __( 'The square image could not be processed or saved.', 'author-or-user-image' ) );
+			return self::batch_square_failure( $created_paths, __( 'The square image could not be processed or saved.', 'author-or-user-image' ) );
 		}
 	}
 
@@ -548,25 +725,39 @@ final class Image_Processor {
 	}
 
 	/**
-	 * Reconcile only this generated UUID's output, including changed extensions.
-	 * Remaining basenames let the store journal inventory before its rollback.
-	 * No image-only failure claims an uncertain database state.
+	 * Reconcile a single generated UUID output after a failed verification.
 	 *
-	 * @param string $path Generated destination, or empty before save.
+	 * @param string $path    Generated destination, or empty before save.
 	 * @param string $message Safe failure message.
 	 * @return WP_Error
 	 */
 	private static function square_failure( $path, $message ) {
+		return self::batch_square_failure( '' !== $path ? array( $path ) : array(), $message );
+	}
+
+	/**
+	 * Reconcile all generated UUID outputs in a failed batch, including changed extensions.
+	 *
+	 * @param array<int,string> $paths   Generated destinations attempted in this batch.
+	 * @param string            $message Safe failure message.
+	 * @param string            $code    Optional typed error code.
+	 * @return WP_Error
+	 */
+	private static function batch_square_failure( array $paths, $message, $code = 'zmai_image_save_failed' ) {
 		$remaining        = array();
 		$inventory_failed = false;
-		if ( $path ) {
+		foreach ( array_unique( $paths ) as $path ) {
+			if ( ! is_string( $path ) || '' === $path ) {
+				continue;
+			}
 			$stem  = pathinfo( $path, PATHINFO_FILENAME );
 			$files = self::list_directory( dirname( $path ) );
 			if ( false === $files ) {
 				$inventory_failed = true;
 				$remaining[]      = basename( $path );
+				continue;
 			}
-			foreach ( is_array( $files ) ? $files : array() as $filename ) {
+			foreach ( $files as $filename ) {
 				if ( 0 !== strpos( $filename, $stem . '.' ) ) {
 					continue;
 				}
@@ -581,8 +772,9 @@ final class Image_Processor {
 				}
 			}
 		}
+		$remaining = array_values( array_unique( $remaining ) );
 		return self::error(
-			'zmai_image_save_failed',
+			$code,
 			$message,
 			$remaining ? array(
 				'cleanup_files' => $remaining,

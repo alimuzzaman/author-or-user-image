@@ -40,15 +40,24 @@ final class REST_API {
 	private $policy;
 
 	/**
+	 * Local-only fallback service.
+	 *
+	 * @var Local_Fallback
+	 */
+	private $fallback;
+
+	/**
 	 * Register REST API initialization hook.
 	 *
 	 * @param Image_Store $store Image storage service.
 	 */
 	public function __construct( Image_Store $store ) {
-		$this->store  = $store;
-		$this->policy = new Upload_Policy( $store );
+		$this->store    = $store;
+		$this->policy   = new Upload_Policy( $store );
+		$this->fallback = new Local_Fallback( $store );
 
 		add_action( 'rest_api_init', array( $this, 'register_routes' ) );
+		add_filter( 'rest_pre_serve_request', array( $this, 'serve_initials_svg' ), 10, 4 );
 	}
 
 	/**
@@ -245,6 +254,67 @@ final class REST_API {
 				),
 			)
 		);
+
+		register_rest_route(
+			self::REST_NAMESPACE,
+			'/role-defaults',
+			array(
+				'methods'             => WP_REST_Server::READABLE,
+				'callback'            => array( $this, 'list_role_defaults' ),
+				'permission_callback' => array( $this, 'check_admin_permission' ),
+				'args'                => array(
+					'size' => $this->size_arg(),
+				),
+			)
+		);
+
+		register_rest_route(
+			self::REST_NAMESPACE,
+			'/role-defaults/(?P<role>[a-z0-9_-]+)',
+			array(
+				array(
+					'methods'             => WP_REST_Server::CREATABLE,
+					'callback'            => array( $this, 'upload_role_default_avatar' ),
+					'permission_callback' => array( $this, 'check_admin_permission' ),
+					'args'                => array(
+						'size' => $this->size_arg(),
+					),
+				),
+				array(
+					'methods'             => WP_REST_Server::DELETABLE,
+					'callback'            => array( $this, 'delete_role_default_avatar' ),
+					'permission_callback' => array( $this, 'check_admin_permission' ),
+					'args'                => array(
+						'size' => $this->size_arg(),
+					),
+				),
+			)
+		);
+
+		register_rest_route(
+			self::REST_NAMESPACE,
+			'/initials',
+			array(
+				'methods'             => WP_REST_Server::READABLE,
+				'callback'            => array( $this, 'get_initials_svg' ),
+				'permission_callback' => '__return_true',
+				'args'                => array(
+					'i' => array(
+						'required'          => true,
+						'type'              => 'string',
+						'validate_callback' => array( Local_Fallback::class, 'is_valid_initials' ),
+					),
+					'c' => array(
+						'required'          => true,
+						'validate_callback' => array( Local_Fallback::class, 'is_valid_color_index' ),
+					),
+					'v' => array(
+						'type'              => 'string',
+						'validate_callback' => 'rest_validate_request_arg',
+					),
+				),
+			)
+		);
 	}
 
 	/**
@@ -403,13 +473,17 @@ final class REST_API {
 	 */
 	public function upload_user_avatar( WP_REST_Request $request ) {
 		$user_id = $this->path_user_id( $request );
-		$field   = $this->detect_file_field( $request, array( 'file', 'user_avatar' ) );
+		$crop    = $this->parse_request_crop( $request );
+		if ( is_wp_error( $crop ) ) {
+			return $this->map_error( $crop );
+		}
+		$field = $this->detect_file_field( $request, array( 'file', 'user_avatar' ) );
 		if ( is_wp_error( $field ) ) {
 			return $field;
 		}
 
 		$by_admin = get_current_user_id() !== $user_id;
-		$result   = $this->store->save_upload( $field, $user_id, $by_admin );
+		$result   = $this->store->save_upload( $field, $user_id, $by_admin, $crop );
 		if ( is_wp_error( $result ) ) {
 			return $this->map_error( $result );
 		}
@@ -456,12 +530,16 @@ final class REST_API {
 	 * @return WP_REST_Response|WP_Error
 	 */
 	public function upload_default_avatar( WP_REST_Request $request ) {
+		$crop = $this->parse_request_crop( $request );
+		if ( is_wp_error( $crop ) ) {
+			return $this->map_error( $crop );
+		}
 		$field = $this->detect_file_field( $request, array( 'file', 'default_avatar' ) );
 		if ( is_wp_error( $field ) ) {
 			return $field;
 		}
 
-		$result = $this->store->save_upload( $field, 0 );
+		$result = $this->store->save_upload( $field, 0, false, $crop );
 		if ( is_wp_error( $result ) ) {
 			return $this->map_error( $result );
 		}
@@ -682,9 +760,10 @@ final class REST_API {
 	 * @return WP_REST_Response|WP_Error
 	 */
 	public function update_settings( WP_REST_Request $request ) {
-		$has_size      = $request->has_param( 'avatar_size' );
-		$has_uninstall = $request->has_param( 'delete_data_on_uninstall' );
-		$has_policy    = $request->has_param( 'upload_policy' );
+		$has_size       = $request->has_param( 'avatar_size' );
+		$has_uninstall  = $request->has_param( 'delete_data_on_uninstall' );
+		$has_policy     = $request->has_param( 'upload_policy' );
+		$has_local_mode = $request->has_param( 'local_only_mode' );
 
 		$parsed_size = 0;
 		if ( $has_size ) {
@@ -710,6 +789,15 @@ final class REST_API {
 			$parsed_uninstall = $raw_uninstall;
 		}
 
+		$parsed_local_mode = '';
+		if ( $has_local_mode ) {
+			$raw_local_mode = $request->get_param( 'local_only_mode' );
+			if ( ! is_string( $raw_local_mode ) || ! in_array( $raw_local_mode, Local_Fallback::MODES, true ) ) {
+				return new WP_Error( 'zmai_invalid_setting', __( 'Choose a valid local-only avatar mode.', 'author-or-user-image' ), array( 'status' => 400 ) );
+			}
+			$parsed_local_mode = $raw_local_mode;
+		}
+
 		if ( $has_policy ) {
 			$raw_policy = $request->get_param( 'upload_policy' );
 			if ( ! is_array( $raw_policy ) ) {
@@ -724,6 +812,13 @@ final class REST_API {
 			}
 		}
 
+		if ( $has_local_mode ) {
+			$saved_local = $this->fallback->save_mode( $parsed_local_mode );
+			if ( is_wp_error( $saved_local ) ) {
+				return new WP_Error( 'zmai_storage', __( 'Settings could not be saved completely. Please retry.', 'author-or-user-image' ), array( 'status' => 500 ) );
+			}
+		}
+
 		if ( $has_size ) {
 			$this->store->update_size( $parsed_size );
 		}
@@ -732,6 +827,188 @@ final class REST_API {
 		}
 
 		return new WP_REST_Response( $this->build_settings_payload(), 200 );
+	}
+
+	/**
+	 * List per-role default avatars for the current site.
+	 *
+	 * @param WP_REST_Request $request Incoming request.
+	 * @return WP_REST_Response
+	 */
+	public function list_role_defaults( WP_REST_Request $request ) {
+		$size     = $this->requested_size( $request );
+		$roles    = wp_roles()->roles;
+		$defaults = $this->store->get_role_defaults();
+		$items    = array();
+		$seen     = array();
+
+		if ( is_array( $roles ) ) {
+			foreach ( $roles as $slug => $info ) {
+				if ( ! $this->store->is_valid_role_slug( $slug ) ) {
+					continue;
+				}
+				$seen[ $slug ] = true;
+				$items[]       = $this->build_role_default_payload( $slug, isset( $info['name'] ) ? translate_user_role( $info['name'] ) : $slug, $size );
+			}
+		}
+
+		foreach ( array_keys( $defaults ) as $slug ) {
+			if ( isset( $seen[ $slug ] ) ) {
+				continue;
+			}
+			$items[] = $this->build_role_default_payload( $slug, $slug, $size );
+		}
+
+		return new WP_REST_Response( $items, 200 );
+	}
+
+	/**
+	 * Upload or replace a per-role default avatar via multipart request.
+	 *
+	 * @param WP_REST_Request $request Incoming request.
+	 * @return WP_REST_Response|WP_Error
+	 */
+	public function upload_role_default_avatar( WP_REST_Request $request ) {
+		$role = $this->path_role( $request );
+		if ( '' === $role ) {
+			return new WP_Error( 'zmai_invalid_role', Admin::upload_error_message( 'zmai_invalid_role' ), array( 'status' => 400 ) );
+		}
+		$crop = $this->parse_request_crop( $request );
+		if ( is_wp_error( $crop ) ) {
+			return $this->map_error( $crop );
+		}
+		$field = $this->detect_file_field( $request, array( 'file', 'role_avatar' ) );
+		if ( is_wp_error( $field ) ) {
+			return $field;
+		}
+		$result = $this->store->save_role_default_upload( $field, $role, $crop );
+		if ( is_wp_error( $result ) ) {
+			return $this->map_error( $result );
+		}
+		$roles = wp_roles()->roles;
+		$label = is_array( $roles ) && isset( $roles[ $role ]['name'] ) ? translate_user_role( $roles[ $role ]['name'] ) : $role;
+		return new WP_REST_Response( $this->build_role_default_payload( $role, $label, $this->requested_size( $request ) ), 200 );
+	}
+
+	/**
+	 * Remove a per-role default avatar.
+	 *
+	 * @param WP_REST_Request $request Incoming request.
+	 * @return WP_REST_Response|WP_Error
+	 */
+	public function delete_role_default_avatar( WP_REST_Request $request ) {
+		$role = $this->path_role( $request );
+		if ( '' === $role ) {
+			return new WP_Error( 'zmai_invalid_role', Admin::upload_error_message( 'zmai_invalid_role' ), array( 'status' => 400 ) );
+		}
+		$result = $this->store->delete_role_default_avatar( $role );
+		if ( is_wp_error( $result ) ) {
+			return $this->map_error( $result );
+		}
+		$roles = wp_roles()->roles;
+		$label = is_array( $roles ) && isset( $roles[ $role ]['name'] ) ? translate_user_role( $roles[ $role ]['name'] ) : $role;
+		return new WP_REST_Response(
+			array(
+				'deleted' => true,
+				'role'    => $this->build_role_default_payload( $role, $label, $this->requested_size( $request ) ),
+			),
+			200
+		);
+	}
+
+	/**
+	 * Build a stateless SVG initials avatar response with strict security and cache headers.
+	 *
+	 * @param WP_REST_Request $request Incoming request.
+	 * @return WP_REST_Response
+	 */
+	public function get_initials_svg( WP_REST_Request $request ) {
+		$initials = (string) $request->get_param( 'i' );
+		$color    = (int) $request->get_param( 'c' );
+		$svg      = Local_Fallback::render_initials_svg( $initials, $color );
+		$response = new WP_REST_Response( $svg, 200 );
+		$response->header( 'Content-Type', 'image/svg+xml; charset=utf-8' );
+		$response->header( 'X-Content-Type-Options', 'nosniff' );
+		$response->header( 'Content-Security-Policy', "default-src 'none'; sandbox" );
+		$response->header( 'Cache-Control', is_user_logged_in() ? 'private, max-age=3600' : 'public, max-age=31536000, immutable' );
+		return $response;
+	}
+
+	/**
+	 * Emit raw SVG bytes for the initials route instead of JSON-encoding the response string.
+	 *
+	 * Preserves errors, non-200 responses, already-served responses, and HEAD body suppression.
+	 *
+	 * @param bool              $served  Whether the request has already been served.
+	 * @param \WP_HTTP_Response $result  Response to send.
+	 * @param WP_REST_Request   $request Incoming request.
+	 * @param \WP_REST_Server   $server  REST server instance.
+	 * @return bool
+	 */
+	public function serve_initials_svg( $served, $result, $request, $server ) {
+		unset( $server );
+		if ( $served || ! $result instanceof WP_REST_Response || ! $request instanceof WP_REST_Request ) {
+			return $served;
+		}
+		if ( '/' . self::REST_NAMESPACE . '/initials' !== $request->get_route() || $result->is_error() || 200 !== $result->get_status() ) {
+			return $served;
+		}
+		$headers = $result->get_headers();
+		$ctype   = isset( $headers['Content-Type'] ) ? (string) $headers['Content-Type'] : '';
+		$data    = $result->get_data();
+		if ( 'image/svg+xml; charset=utf-8' !== $ctype || ! is_string( $data ) ) {
+			return $served;
+		}
+		if ( 'HEAD' !== $request->get_method() ) {
+			// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Fixed SVG template with validated hex color and ENT_XML1-escaped 1-2 character initials.
+			echo $data;
+		}
+		return true;
+	}
+
+	/**
+	 * Extract the validated path role slug without allowing query or body shadowing.
+	 *
+	 * @param WP_REST_Request $request Incoming request.
+	 * @return string
+	 */
+	private function path_role( WP_REST_Request $request ) {
+		$url_params = $request->get_url_params();
+		$role       = isset( $url_params['role'] ) && is_string( $url_params['role'] ) ? $url_params['role'] : '';
+		return $this->store->is_valid_role_slug( $role ) ? $role : '';
+	}
+
+	/**
+	 * Parse optional focal-point and zoom crop parameters from a REST upload request.
+	 *
+	 * @param WP_REST_Request $request Incoming request.
+	 * @return array{x:float,y:float,zoom:float}|null|WP_Error
+	 */
+	private function parse_request_crop( WP_REST_Request $request ) {
+		$raw_x    = $request->has_param( 'crop_x' ) ? $request->get_param( 'crop_x' ) : null;
+		$raw_y    = $request->has_param( 'crop_y' ) ? $request->get_param( 'crop_y' ) : null;
+		$raw_zoom = $request->has_param( 'crop_zoom' ) ? $request->get_param( 'crop_zoom' ) : null;
+		return Image_Processor::parse_crop( $raw_x, $raw_y, $raw_zoom );
+	}
+
+	/**
+	 * Build one role-default avatar payload.
+	 *
+	 * @param string $role  Role slug.
+	 * @param string $label Translated role label.
+	 * @param int    $size  Requested preview size.
+	 * @return array
+	 */
+	private function build_role_default_payload( $role, $label, $size ) {
+		$attachment_id = $this->store->get_role_default_attachment_id( $role );
+		$url           = $attachment_id ? $this->store->get_role_default_url( $role, $size ) : '';
+		return array(
+			'role'               => $role,
+			'name'               => $label,
+			'attachment_id'      => $attachment_id,
+			'url'                => $url,
+			'has_default_avatar' => '' !== $url,
+		);
 	}
 
 	/**
@@ -910,6 +1187,7 @@ final class REST_API {
 	private function build_settings_payload() {
 		return array(
 			'upload_policy'            => $this->policy->get_policy(),
+			'local_only_mode'          => $this->fallback->get_mode(),
 			'avatar_size'              => $this->store->get_size(),
 			'delete_data_on_uninstall' => (bool) get_option( Image_Store::DELETE_DATA_OPTION, false ),
 		);
@@ -966,6 +1244,7 @@ final class REST_API {
 				'upload_error',
 				'zmai_invalid_policy',
 				'zmai_invalid_role',
+				'zmai_invalid_crop',
 				'zmai_invalid_size',
 				'zmai_invalid_setting',
 			),

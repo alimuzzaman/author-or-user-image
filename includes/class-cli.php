@@ -68,6 +68,7 @@ final class CLI {
 		\WP_CLI::add_command( 'zmai import finish', array( self::$instance, 'import_finish' ) );
 		\WP_CLI::add_command( 'zmai locks list', array( self::$instance, 'locks_list' ) );
 		\WP_CLI::add_command( 'zmai locks unlock', array( self::$instance, 'locks_unlock' ) );
+		\WP_CLI::add_command( 'zmai regenerate', array( self::$instance, 'regenerate' ) );
 	}
 
 	/**
@@ -461,6 +462,215 @@ final class CLI {
 		}
 
 		\WP_CLI::success( sprintf( 'Released lock %s.', $name ) );
+	}
+
+	/**
+	 * Regenerate square 1x and 2x avatar renditions to match the current configured avatar size.
+	 *
+	 * Preserves each avatar's saved focal-point crop and protects any shared file referenced by
+	 * another attachment size. Note: use --user-ids rather than WP-CLI's global --user flag.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--user-ids=<ids>]
+	 * : Comma-separated positive user IDs to regenerate.
+	 *
+	 * [--default-only]
+	 * : Regenerate only the site default avatar.
+	 *
+	 * [--role=<slug>]
+	 * : Regenerate only the default avatar for one role slug.
+	 *
+	 * [--force]
+	 * : Rebuild squares even when they already match the configured avatar size.
+	 *
+	 * [--dry-run]
+	 * : Inspect avatars and report what would be regenerated without changing files or metadata.
+	 *
+	 * [--format=<format>]
+	 * : Output format (table, json). Default: table.
+	 *
+	 * @param array $args       Positional arguments.
+	 * @param array $assoc_args Associative options.
+	 * @return void
+	 */
+	public function regenerate( $args, $assoc_args ) {
+		unset( $args );
+		$has_user_ids = isset( $assoc_args['user-ids'] );
+		$default_only = (bool) \WP_CLI\Utils\get_flag_value( $assoc_args, 'default-only', false );
+		$has_role     = isset( $assoc_args['role'] );
+		$force        = (bool) \WP_CLI\Utils\get_flag_value( $assoc_args, 'force', false );
+		$dry_run      = (bool) \WP_CLI\Utils\get_flag_value( $assoc_args, 'dry-run', false );
+		$format       = (string) \WP_CLI\Utils\get_flag_value( $assoc_args, 'format', 'table' );
+
+		if ( ! in_array( $format, array( 'table', 'json' ), true ) ) {
+			\WP_CLI::error( 'Format must be table or json.' );
+		}
+
+		$scope_flags = ( $has_user_ids ? 1 : 0 ) + ( $default_only ? 1 : 0 ) + ( $has_role ? 1 : 0 );
+		if ( $scope_flags > 1 ) {
+			\WP_CLI::error( 'Specify at most one of --user-ids, --default-only, or --role.' );
+		}
+
+		$explicit_user_ids = array();
+		if ( $has_user_ids ) {
+			if ( ! is_string( $assoc_args['user-ids'] ) || '' === trim( $assoc_args['user-ids'] ) ) {
+				\WP_CLI::error( 'Provide one or more comma-separated positive integer IDs for --user-ids.' );
+			}
+			foreach ( explode( ',', $assoc_args['user-ids'] ) as $piece ) {
+				$piece = trim( $piece );
+				if ( 1 !== preg_match( '/^[1-9][0-9]*$/D', $piece ) ) {
+					\WP_CLI::error( 'Invalid --user-ids value. Provide comma-separated positive integer user IDs.' );
+				}
+				$explicit_user_ids[] = (int) $piece;
+			}
+			$explicit_user_ids = array_values( array_unique( $explicit_user_ids ) );
+		}
+
+		$target_role = '';
+		if ( $has_role ) {
+			$target_role = is_string( $assoc_args['role'] ) ? trim( $assoc_args['role'] ) : '';
+			if ( ! $this->store->is_valid_role_slug( $target_role ) ) {
+				\WP_CLI::error( 'Invalid --role slug.' );
+			}
+		}
+
+		$counts = array(
+			'size'              => $this->store->get_size(),
+			'dry_run'           => $dry_run,
+			'inspected'         => 0,
+			'regenerated'       => 0,
+			'would_regenerate'  => 0,
+			'skipped'           => 0,
+			'missing_file'      => 0,
+			'busy'              => 0,
+			'failed'            => 0,
+			'recovery_required' => 0,
+		);
+
+		$record = static function ( $outcome ) use ( &$counts ) {
+			++$counts['inspected'];
+			if ( is_wp_error( $outcome ) ) {
+				$code = $outcome->get_error_code();
+				$data = $outcome->get_error_data();
+				if ( 'zmai_busy' === $code ) {
+					++$counts['busy'];
+				} elseif ( is_array( $data ) && ! empty( $data['recovery'] ) ) {
+					++$counts['recovery_required'];
+				} else {
+					++$counts['failed'];
+				}
+				return;
+			}
+			$status = is_array( $outcome ) && isset( $outcome['status'] ) ? (string) $outcome['status'] : 'failed';
+			if ( 'regenerated' === $status ) {
+				++$counts['regenerated'];
+			} elseif ( 'would_regenerate' === $status ) {
+				++$counts['would_regenerate'];
+			} elseif ( 'missing_file' === $status ) {
+				++$counts['missing_file'];
+			} elseif ( in_array( $status, array( 'skipped', 'none' ), true ) ) {
+				++$counts['skipped'];
+			} else {
+				++$counts['failed'];
+			}
+		};
+
+		if ( $default_only ) {
+			$record( $this->store->regenerate_avatar( 0, $force, $dry_run ) );
+		} elseif ( $has_role ) {
+			$record( $this->store->regenerate_role_default( $target_role, $force, $dry_run ) );
+		} elseif ( $has_user_ids ) {
+			foreach ( $explicit_user_ids as $uid ) {
+				$record( $this->store->regenerate_avatar( $uid, $force, $dry_run ) );
+			}
+		} else {
+			if ( $this->store->get_default_attachment_id() > 0 ) {
+				$record( $this->store->regenerate_avatar( 0, $force, $dry_run ) );
+			}
+			foreach ( array_keys( $this->store->get_role_defaults() ) as $role_slug ) {
+				$record( $this->store->regenerate_role_default( $role_slug, $force, $dry_run ) );
+			}
+			$last_id = 0;
+			while ( true ) {
+				$batch = $this->avatar_user_ids_batch( $last_id, 50 );
+				if ( ! $batch ) {
+					break;
+				}
+				foreach ( $batch as $uid ) {
+					$record( $this->store->regenerate_avatar( (int) $uid, $force, $dry_run ) );
+					$last_id = (int) $uid;
+				}
+				Image_Store::reset_request_cache();
+				if ( function_exists( '\WP_CLI\Utils\wp_clear_object_cache' ) ) {
+					\WP_CLI\Utils\wp_clear_object_cache();
+				}
+				if ( count( $batch ) < 50 ) {
+					break;
+				}
+			}
+		}
+
+		if ( 'json' === $format ) {
+			\WP_CLI::line( (string) wp_json_encode( $counts ) );
+			if ( $counts['recovery_required'] > 0 || $counts['failed'] > 0 ) {
+				\WP_CLI::error( 'One or more avatars failed regeneration.' );
+			}
+			return;
+		}
+
+		\WP_CLI\Utils\format_items( 'table', array( $counts ), array_keys( $counts ) );
+
+		if ( $counts['recovery_required'] > 0 ) {
+			\WP_CLI::error( 'Regeneration stopped with recovery_required errors. Reconcile retained locks before retrying.' );
+		}
+		if ( $counts['failed'] > 0 ) {
+			\WP_CLI::error( sprintf( 'Regeneration finished with %d failed avatar(s).', $counts['failed'] ) );
+		}
+		if ( $counts['busy'] > 0 || $counts['missing_file'] > 0 ) {
+			\WP_CLI::warning( sprintf( 'Completed with %1$d busy owner(s) and %2$d missing local file(s).', $counts['busy'], $counts['missing_file'] ) );
+			return;
+		}
+		\WP_CLI::success( $dry_run ? 'Dry run completed.' : 'Avatar regeneration completed.' );
+	}
+
+	/**
+	 * Fetch one bounded keyset page of current-site user IDs with managed avatar metadata.
+	 *
+	 * @param int $last_id Exclusive lower user ID bound.
+	 * @param int $limit   Maximum rows to return.
+	 * @return array<int,string>
+	 */
+	private function avatar_user_ids_batch( $last_id, $limit ) {
+		global $wpdb;
+		$user_key     = Image_Store::user_meta_key( Image_Store::USER_META );
+		$migrated_key = Image_Store::user_meta_key( Image_Store::MIGRATED_USER_META );
+		if ( is_multisite() ) {
+			return $this->store->database_values(
+				$wpdb->prepare(
+					"SELECT DISTINCT u.ID FROM %i u INNER JOIN %i m ON u.ID = m.user_id WHERE u.ID > %d AND m.meta_key IN (%s, %s) AND m.meta_value NOT IN ('', '0') AND EXISTS (SELECT 1 FROM %i c WHERE c.user_id = u.ID AND c.meta_key = %s) ORDER BY u.ID ASC LIMIT %d",
+					$wpdb->users,
+					$wpdb->usermeta,
+					$last_id,
+					$user_key,
+					$migrated_key,
+					$wpdb->usermeta,
+					$wpdb->get_blog_prefix() . 'capabilities',
+					$limit
+				)
+			);
+		}
+		return $this->store->database_values(
+			$wpdb->prepare(
+				"SELECT DISTINCT u.ID FROM %i u INNER JOIN %i m ON u.ID = m.user_id WHERE u.ID > %d AND m.meta_key IN (%s, %s) AND m.meta_value NOT IN ('', '0') ORDER BY u.ID ASC LIMIT %d",
+				$wpdb->users,
+				$wpdb->usermeta,
+				$last_id,
+				$user_key,
+				$migrated_key,
+				$limit
+			)
+		);
 	}
 
 	/**

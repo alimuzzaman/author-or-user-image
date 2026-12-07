@@ -114,9 +114,32 @@ final class Lock {
 	 * @return mixed|WP_Error Unknown exceptions or lost inventory retain recovery fences.
 	 */
 	public function with_owner_lock( $user_id, $callback, $block_list = false, $retain_success = null ) {
-		$locks   = array();
 		$names   = $block_list ? array( 'zmai_avatar_lock_blocks' ) : array();
 		$names[] = 'zmai_avatar_lock_' . ( $user_id ? 'user_' . $user_id : 'default' );
+		return $this->with_locks( $names, $callback, $retain_success );
+	}
+
+	/**
+	 * Run a site-scoped mutation under one named mutex using the same frame and recovery semantics.
+	 *
+	 * @param string   $name     Mutex option name (must begin with zmai_avatar_lock_).
+	 * @param callable $callback Lifecycle mutation callback.
+	 * @return mixed|WP_Error
+	 */
+	public function with_named_lock( $name, $callback ) {
+		return $this->with_locks( array( $name ), $callback, null );
+	}
+
+	/**
+	 * Acquire an ordered list of mutexes and run a framed mutation callback.
+	 *
+	 * @param array<int,string> $names          Ordered lock option names.
+	 * @param callable          $callback       Lifecycle mutation callback.
+	 * @param callable|null     $retain_success Callback accepting a successfully retained final fence.
+	 * @return mixed|WP_Error
+	 */
+	private function with_locks( array $names, $callback, $retain_success = null ) {
+		$locks = array();
 		foreach ( $names as $name ) {
 			$lock = $this->acquire_lock( $name );
 			if ( is_wp_error( $lock ) ) {
@@ -191,6 +214,8 @@ final class Lock {
 				$scope = 'migration';
 			} elseif ( 'zmai_avatar_lock_blocks' === $name ) {
 				$scope = 'blocks';
+			} elseif ( 'zmai_avatar_lock_roles' === $name ) {
+				$scope = 'roles';
 			} elseif ( 'zmai_avatar_lock_default' === $name ) {
 				$scope = 'default';
 			} elseif ( preg_match( '/^zmai_avatar_lock_user_([1-9][0-9]*)$/', $name, $matches ) ) {
