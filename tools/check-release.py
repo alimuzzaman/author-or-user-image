@@ -89,7 +89,7 @@ LICENSE = "GPL-2.0-or-later"
 LICENSE_URI = "https://www.gnu.org/licenses/gpl-2.0.html"
 REQUIRES_AT_LEAST = "6.6"
 REQUIRES_PHP = "7.4"
-TESTED_UP_TO = "7.1"
+TESTED_UP_TO = "7.2"
 
 
 def validate_tag(tag: str) -> str:

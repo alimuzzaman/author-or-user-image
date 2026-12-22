@@ -2,9 +2,9 @@
 Contributors: alimuzzamanalim
 Tags: local avatar, profile picture, gravatar alternative
 Requires at least: 6.6
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 3.3.0
+Stable tag: 3.3.1
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -46,6 +46,8 @@ The plugin does not send image or user data to an external service.
 = Where are new avatar images stored? =
 
 Version 3.0.0 stores new uploads as WordPress Media Library attachments. Attachments created by the plugin are marked internally so replacement, privacy erasure, and optional uninstall cleanup only delete plugin-managed files.
+
+Since 3.3.1 these attachments have private status. WordPress then refuses to show an avatar attachment, its owner, or the address of its uncropped original to logged-out visitors and to other users without the `read_private_posts` capability. This covers the REST API media routes, `?attachment_id=` addresses and oEmbed. The image files themselves are served like any other upload, so anyone who has a file's address can still open it. File names are random.
 
 = What happens to images from an older version? =
 
@@ -112,7 +114,7 @@ Each new upload, role default, legacy migration, and competitor import generates
 
 On the Profile screen, `Users > Author or User Image`, and the front-end upload form, selecting an image opens an interactive focal-point and zoom crop picker so you can frame faces cleanly. Forms work without JavaScript and default to center cropping. Run `wp zmai regenerate` via WP-CLI to rebuild existing squares after changing the configured avatar size (each avatar's saved crop is preserved).
 
-Plugin-owned avatar attachments are hidden from the Media Library Grid, List, and REST collections by default. To display them to authorized Media Library users, return `true` from the `zmai_show_avatars_in_media_library` filter. Note that WordPress's Media Library list-view summary counts query the database directly and may still include hidden attachments.
+Plugin-owned avatar attachments are hidden from the Media Library Grid, List, and REST collections by default. To display them to authorized Media Library users, return `true` from the `zmai_show_avatars_in_media_library` filter. Because the attachments are private since 3.3.1, they then appear only for users who can read private posts, which by default means editors and administrators. Note that WordPress's Media Library list-view summary counts query the database directly and may still include hidden attachments.
 
 = Can I disable Gravatar completely? =
 
@@ -177,6 +179,10 @@ The importer does not migrate source settings or ratings, sync avatars across a 
 
 == Upgrade Notice ==
 
+= 3.3.1 =
+
+Fixes a privacy issue. Logged-out visitors could read an avatar's owner ID and the address of its uncropped original through the REST API and attachment URLs. Open wp-admin once after updating so existing avatars become private.
+
 = 3.3.0 =
 
 Stops generating avatar crops on unrelated uploads, adds crisp 2× retina avatar renditions, hides avatar attachments from the Media Library by default, adds local-only Gravatar-free mode, interactive focal-point/zoom cropping, per-role defaults, core Users list status column/views, live block editor preview, and `wp zmai regenerate`.
@@ -198,6 +204,12 @@ Fixes privacy erasure and avatar cleanup during user deletion. Release metadata 
 Major security and standards rewrite. Existing settings and legacy JPG avatars are migrated automatically and remain available as fallbacks.
 
 == Changelog ==
+
+= 3.3.1 =
+
+* Stored avatar attachments with private status. Until now a logged-out visitor could read an avatar attachment's owner ID and the address of its uncropped original from `/wp/v2/media/<id>`, `/wp/v2/media?include=<ids>`, `?attachment_id=<id>` or oEmbed. Avatars uploaded before this version are switched the next time an administrator opens wp-admin on each site.
+* Remembered each comment-email lookup for the rest of the request. A guest comment avatar used to cost two database queries every time it was rendered. It now costs one query for each distinct email address.
+* Tested with WordPress 7.2.
 
 = 3.3.0 =
 

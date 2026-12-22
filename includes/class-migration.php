@@ -543,6 +543,15 @@ final class Migration {
 			return;
 		}
 
+		// Runs before the legacy sweep, which can take many requests or keep retrying a bad file.
+		$private = $this->store->make_owned_attachments_private();
+		if ( true !== $private ) {
+			if ( is_wp_error( $private ) ) {
+				$this->report_error( $private );
+			}
+			return;
+		}
+
 		$blocked = get_option( Image_Store::LEGACY_BLOCK_OPTION, array() );
 		if ( is_array( $blocked ) ) {
 			foreach ( $blocked as $login ) {

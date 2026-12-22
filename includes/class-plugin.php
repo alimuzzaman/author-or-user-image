@@ -53,6 +53,13 @@ final class Plugin {
 	private $fallback;
 
 	/**
+	 * User IDs found by email during this request, with zero for an email no user has.
+	 *
+	 * @var array<string,int>
+	 */
+	private $users_by_email = array();
+
+	/**
 	 * Return the plugin instance.
 	 *
 	 * @return Plugin
@@ -89,6 +96,10 @@ final class Plugin {
 		add_filter( 'ajax_query_attachments_args', array( $this, 'filter_ajax_media_library' ) );
 		add_action( 'pre_get_posts', array( $this, 'filter_list_media_library' ) );
 		add_filter( 'rest_attachment_query', array( $this, 'filter_rest_media_library' ), 10, 2 );
+		add_filter( 'wp_untrash_post_status', array( $this, 'filter_untrash_status' ), PHP_INT_MAX, 2 );
+		add_action( 'user_register', array( $this, 'forget_email_lookups' ) );
+		add_action( 'profile_update', array( $this, 'forget_email_lookups' ) );
+		add_action( 'clean_user_cache', array( $this, 'forget_email_lookups' ) );
 		add_action( 'delete_user', array( $this, 'delete_user_data' ) );
 		add_action( 'wpmu_delete_user', array( $this, 'delete_network_user_data' ) );
 		add_action( 'deleted_user', array( $this, 'finish_user_deletion' ) );
@@ -209,6 +220,22 @@ final class Plugin {
 	}
 
 	/**
+	 * Keep an avatar attachment private when it is restored from the trash.
+	 *
+	 * Core restores every attachment with the inherit status.
+	 *
+	 * @param string $status  Status core is about to restore.
+	 * @param int    $post_id Restored post ID.
+	 * @return string
+	 */
+	public function filter_untrash_status( $status, $post_id ) {
+		if ( 'attachment' === get_post_type( $post_id ) && metadata_exists( 'post', $post_id, Image_Store::ATTACHMENT_OWNER_META ) ) {
+			return Image_Store::ATTACHMENT_STATUS;
+		}
+		return $status;
+	}
+
+	/**
 	 * Upgrade legacy data only from an authorized admin request.
 	 *
 	 * @return void
@@ -318,7 +345,7 @@ final class Plugin {
 				return get_user_by( 'id', $id_or_email->user_id );
 			}
 
-			return get_user_by( 'email', sanitize_email( $id_or_email->comment_author_email ) );
+			return $this->user_by_email( $id_or_email->comment_author_email );
 		}
 
 		if ( is_object( $id_or_email ) ) {
@@ -326,7 +353,7 @@ final class Plugin {
 				return get_user_by( 'id', absint( $id_or_email->user_id ) );
 			}
 			if ( ! empty( $id_or_email->comment_author_email ) ) {
-				return get_user_by( 'email', sanitize_email( $id_or_email->comment_author_email ) );
+				return $this->user_by_email( $id_or_email->comment_author_email );
 			}
 		}
 
@@ -335,10 +362,42 @@ final class Plugin {
 		}
 
 		if ( is_string( $id_or_email ) && is_email( $id_or_email ) ) {
-			return get_user_by( 'email', sanitize_email( $id_or_email ) );
+			return $this->user_by_email( $id_or_email );
 		}
 
 		return false;
+	}
+
+	/**
+	 * Look up a registered user by email once per request.
+	 *
+	 * Core does not cache a failed lookup, and it asks for every avatar twice (1x and 2x).
+	 * Without this, each guest comment costs two database queries. Only the ID is kept,
+	 * so the returned object always belongs to the current site.
+	 *
+	 * @param mixed $email Comment author or caller-supplied email address.
+	 * @return WP_User|false
+	 */
+	private function user_by_email( $email ) {
+		$email = sanitize_email( is_string( $email ) ? $email : '' );
+		if ( ! array_key_exists( $email, $this->users_by_email ) ) {
+			if ( count( $this->users_by_email ) >= 500 ) {
+				$this->users_by_email = array();
+			}
+			$user                           = get_user_by( 'email', $email );
+			$this->users_by_email[ $email ] = $user ? (int) $user->ID : 0;
+			return $user;
+		}
+		return $this->users_by_email[ $email ] ? get_user_by( 'id', $this->users_by_email[ $email ] ) : false;
+	}
+
+	/**
+	 * Drop remembered email lookups when an account is created, changed or deleted.
+	 *
+	 * @return void
+	 */
+	public function forget_email_lookups() {
+		$this->users_by_email = array();
 	}
 
 	/**

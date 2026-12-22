@@ -73,6 +73,24 @@ and native submit controls. Fault tests reconcile only their own synthetic
 owners and exact lock tokens. Never clear unrelated locks to make a test pass.
 The image suite uses `v3.1/fix1/fixtures-review` under the shared scratch root.
 
+Run the 3.3 suites with the same bootstrap:
+
+```sh
+wp --path=/absolute/disposable/wordpress --require=/absolute/plugin/tests/candidate-bootstrap.php eval-file /absolute/plugin/tests/release-330.php
+wp --path=/absolute/disposable/wordpress --require=/absolute/plugin/tests/candidate-bootstrap.php eval-file /absolute/plugin/tests/release-331.php
+```
+
+`release-331.php` covers the private attachment status on every upload path,
+the refusals from `/wp/v2/media` and oEmbed, the backfill for avatars stored by
+earlier versions, and the remembered comment-email lookup.
+
+Two things make these suites fail for reasons unrelated to the plugin. Set
+`TMPDIR` to a directory whose path contains no symlink, because
+`image-processing.php` compares real paths and the macOS default temp
+directory is a symlink. Run `release-330.php` before `runtime.php` or remove
+`wp-content/uploads/author-image/author_default.jpg` first, because `runtime.php`
+leaves that legacy default file behind and `release-330.php` expects no default.
+
 Run `tests/front-end.php` separately with `ZMAI_FE_ONLY` set to each of
 `ordinary`, `block`, `shortcode`, `guest_block`, `render_plain`, and
 `render_guest`. Each scenario needs a fresh PHP process because

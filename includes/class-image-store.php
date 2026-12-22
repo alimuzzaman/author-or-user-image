@@ -32,6 +32,7 @@ final class Image_Store {
 	const CROP_META               = '_zmai_avatar_crop';
 	const ROLE_DEFAULTS_OPTION    = 'zmai_role_default_avatars';
 	const ROLES_LOCK              = 'zmai_avatar_lock_roles';
+	const ATTACHMENT_STATUS       = 'private';
 
 	/**
 	 * Site-scoped lifecycle mutex.
@@ -397,8 +398,17 @@ final class Image_Store {
 				$stage['id'] = (int) $id;
 			}
 		};
+		// Core serves an unattached "inherit" attachment to logged-out visitors through
+		// /wp/v2/media, ?attachment_id= and oEmbed, which would publish the uncropped original.
+		$private = static function ( $data, $postarr = array(), $unsanitized = array(), $update = false ) {
+			if ( ! $update && is_array( $data ) ) {
+				$data['post_status'] = self::ATTACHMENT_STATUS;
+			}
+			return $data;
+		};
 		add_filter( 'image_editor_output_format', $pin_format, PHP_INT_MAX );
 		add_filter( 'intermediate_image_sizes_advanced', $no_subsizes, PHP_INT_MAX );
+		add_filter( 'wp_insert_attachment_data', $private, PHP_INT_MAX, 4 );
 		add_filter( 'wp_handle_upload', $remember_file, -99999 );
 		add_action( 'add_attachment', $remember_id, -99999 );
 		try {
@@ -411,6 +421,7 @@ final class Image_Store {
 		} finally {
 			remove_filter( 'image_editor_output_format', $pin_format, PHP_INT_MAX );
 			remove_filter( 'intermediate_image_sizes_advanced', $no_subsizes, PHP_INT_MAX );
+			remove_filter( 'wp_insert_attachment_data', $private, PHP_INT_MAX );
 			remove_filter( 'wp_handle_upload', $remember_file, -99999 );
 			remove_action( 'add_attachment', $remember_id, -99999 );
 		}
@@ -1210,6 +1221,47 @@ final class Image_Store {
 			}
 		}
 		return true;
+	}
+
+	/**
+	 * Give attachments stored before 3.3.1 the private status that new avatars get.
+	 *
+	 * The change is one idempotent column write per attachment, so it needs no owner
+	 * lock. A call stops after $limit attachments and a later call continues.
+	 *
+	 * @internal
+	 * @param int $limit Most attachments to change in this call.
+	 * @return bool|WP_Error True when none are left, false when more remain.
+	 */
+	public function make_owned_attachments_private( $limit = 2000 ) {
+		global $wpdb;
+		$limit  = max( 1, absint( $limit ) );
+		$cursor = 0;
+		while ( $limit > 0 ) {
+			$ids = $this->database_values( $wpdb->prepare( "SELECT DISTINCT p.ID FROM %i p INNER JOIN %i m ON p.ID = m.post_id WHERE p.post_type = 'attachment' AND p.post_status = 'inherit' AND m.meta_key = %s AND p.ID > %d ORDER BY p.ID ASC LIMIT %d", $wpdb->posts, $wpdb->postmeta, self::ATTACHMENT_OWNER_META, $cursor, min( 200, $limit ) ) );
+			if ( ! $ids ) {
+				return true;
+			}
+			foreach ( $ids as $id ) {
+				$cursor = (int) $id;
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- wp_update_post() would run every attachment-update hook and rewrite post_modified for a status-only change; the post cache is cleared below.
+				$updated = $wpdb->update(
+					$wpdb->posts,
+					array( 'post_status' => self::ATTACHMENT_STATUS ),
+					array(
+						'ID'          => $cursor,
+						'post_type'   => 'attachment',
+						'post_status' => 'inherit',
+					)
+				);
+				if ( false === $updated || $wpdb->last_error ) {
+					return $this->storage_error();
+				}
+				clean_post_cache( $cursor );
+			}
+			$limit -= count( $ids );
+		}
+		return false;
 	}
 
 	/**

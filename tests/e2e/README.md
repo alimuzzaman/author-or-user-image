@@ -101,7 +101,8 @@ The combined 3.1 run also needs `front-fixture.json` in the artifact directory
 with numeric `user`, `post`, `page` and a synthetic `login`. Create the post with
 the dynamic upload block and the page with two upload shortcodes using local
 WP-CLI. Set `E2E_IMPORT_FIXTURE_JSON` to the JSON produced by
-`tests/import-e2e-fixture.php prepare <absolute-phase3-scratch-path>`. Prepare
+`tests/import-e2e-fixture.php prepare <absolute-phase3-scratch-path>`. Export
+`ZMAI_TEST_SCRATCH_ROOT` as the directory that contains that path. Prepare
 after assigning the loopback home/site URLs so its front URL uses that server.
 Run all specs with one worker, then use the matching `cleanup` fixture action
 before restoring URLs. An importer spec skipped for missing fixture data does

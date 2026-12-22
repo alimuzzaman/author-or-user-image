@@ -2,13 +2,14 @@
 /**
  * CLI-only importer browser fixture. Prepare/cleanup with eval-file arguments:
  * prepare|cleanup /absolute/scratch/3/import-browser.json
+ * The JSON file must be inside ZMAI_TEST_SCRATCH_ROOT, the same root import-worker.php uses.
  * The integrator owns the browser and must serialize this fixture with its run.
  */
 use AuthorOrUserImage\Image_Store;
 require __DIR__ . '/import-fixtures.php';
 $mode = $args[0] ?? '';
 $output = $args[1] ?? '';
-$root = realpath( '/Users/alim/Sites/git/.scratch/author-or-user-image/v3.1/3' );
+$root = realpath( getenv( 'ZMAI_TEST_SCRATCH_ROOT' ) ?: '/Users/alim/Sites/git/.scratch/author-or-user-image/v3.1/3' );
 $parent_dir = realpath( dirname( $output ) );
 if ( ! $root || ! $parent_dir || ( $root !== $parent_dir && 0 !== strpos( $parent_dir, $root . DIRECTORY_SEPARATOR ) ) || ! in_array( $mode, array( 'prepare', 'cleanup' ), true ) ) {
 	throw new RuntimeException( 'Use prepare|cleanup and a JSON file inside the Phase 3 scratch directory.' );
