@@ -1,5 +1,5 @@
 const { test } = require('@playwright/test');
-const {resetUploadRates, expect, artifacts, fixture, avatarPage, managePage, login, upload, remove, front, expectAvatar} = require('./helpers');
+const {wpEval, resetUploadRates, expect, artifacts, fixture, avatarPage, managePage, login, upload, remove, front, expectAvatar} = require('./helpers');
 test.beforeEach(async ({page}) => {
   resetUploadRates();
   await page.route(/https?:\/\/([^/]*\.)?gravatar\.com\//, route => route.abort());
@@ -10,6 +10,8 @@ const path = require('node:path');
 test('subscriber logs in, uploads and sees avatar in profile, admin bar and front end', async ({page}) => {
   await login(page);
   await upload(page);
+  // A subscriber's copy of the page lives under Profile, so the redirect must land there.
+  expect(new URL(page.url()).pathname).toBe('/wp-admin/profile.php');
   await expectAvatar(page, '.zmai-avatar-preview', 'maya');
   await expectAvatar(page, '#wp-admin-bar-my-account img', 'maya');
   await page.goto('/wp-admin/profile.php');
@@ -17,6 +19,27 @@ test('subscriber logs in, uploads and sees avatar in profile, admin bar and fron
   await front(page);
   await expectAvatar(page, '.aoui-e2e-author-card img', 'maya');
   await expectAvatar(page, '.wp-block-comment-template .wp-block-avatar img', 'maya');
+});
+
+test('logged-out visitors cannot read an avatar attachment through core routes', async ({page, playwright, baseURL}) => {
+  await login(page);
+  const avatarURL = await upload(page);
+  const id = Number(wpEval(`echo (new AuthorOrUserImage\\Image_Store())->get_user_attachment_id(${fixture.subscriberId});`));
+  expect(id).toBeGreaterThan(0);
+  const anonymous = await playwright.request.newContext({baseURL});
+  try {
+    expect((await anonymous.get(`/?rest_route=/wp/v2/media/${id}`)).status()).toBe(401);
+    const listed = await anonymous.get(`/?rest_route=/wp/v2/media&include=${id}`);
+    expect(listed.status()).toBe(200);
+    expect(await listed.json()).toEqual([]);
+    expect((await anonymous.get(`/?attachment_id=${id}`, {maxRedirects:0})).status()).toBe(404);
+    const embed = await anonymous.get(`/?rest_route=/oembed/1.0/embed&url=${encodeURIComponent(`${baseURL}/?attachment_id=${id}`)}`);
+    expect(embed.status()).toBe(404);
+    // The square the page displays is still an ordinary upload.
+    expect((await anonymous.get(avatarURL)).ok()).toBe(true);
+  } finally {
+    await anonymous.dispose();
+  }
 });
 
 test('replacing an avatar changes its URL and front-end image', async ({page}) => {
@@ -31,6 +54,7 @@ test('replacing an avatar changes its URL and front-end image', async ({page}) =
 test('admin default avatar is used after subscriber removes own image', async ({page}) => {
   await login(page,'admin');
   await upload(page,'default','default_avatar');
+  expect(new URL(page.url()).pathname).toBe('/wp-admin/users.php');
   await login(page);
   await upload(page);
   await remove(page);

@@ -7,7 +7,6 @@ test.beforeEach(async ({page}) => {
 const fs = require('node:fs');
 const path = require('node:path');
 const destination = process.env.E2E_SCREENSHOT_DIR;
-if (!destination || !path.isAbsolute(destination)) throw new Error('Set E2E_SCREENSHOT_DIR to an absolute scratch gallery directory.');
 async function capture(page,number) {
   await page.mouse.move(1270,890);
   await page.evaluate(()=>document.fonts.ready);
@@ -15,6 +14,8 @@ async function capture(page,number) {
 }
 test('@screenshots clean WordPress.org gallery',async({page})=>{
   test.setTimeout(120000);
+  // Checked here, not at load, so the functional run does not need the gallery directory.
+  if (!destination || !path.isAbsolute(destination)) throw new Error('Set E2E_SCREENSHOT_DIR to an absolute scratch gallery directory.');
   fs.mkdirSync(destination,{recursive:true});
   await login(page);
   await upload(page);

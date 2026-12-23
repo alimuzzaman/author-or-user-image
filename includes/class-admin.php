@@ -68,13 +68,16 @@ final class Admin {
 	 * @return void
 	 */
 	public function register_pages() {
-		add_users_page(
+		$hook = add_users_page(
 			__( 'Author or User Image', 'author-or-user-image' ),
 			__( 'Author or User Image', 'author-or-user-image' ),
 			'read',
 			'author-or-user-image',
 			array( $this, 'render_avatar_page' )
 		);
+		if ( $hook ) {
+			add_action( 'load-' . $hook, array( $this, 'set_avatar_page_title' ) );
+		}
 
 		add_users_page(
 			__( 'Avatar Management', 'author-or-user-image' ),
@@ -83,6 +86,23 @@ final class Admin {
 			'author-or-user-image-manage',
 			array( $this, 'render_management_page' )
 		);
+	}
+
+	/**
+	 * Give the avatar page its title under either Users parent.
+	 *
+	 * Core finds the title only under the parent it files the page under, which is
+	 * users.php for people who can list users and profile.php for everyone else. An address
+	 * saved under the other parent would load with no title.
+	 *
+	 * @return void
+	 */
+	public function set_avatar_page_title() {
+		global $title;
+		if ( empty( $title ) ) {
+			// phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Core reads this screen title after the page's load hook.
+			$title = __( 'Author or User Image', 'author-or-user-image' );
+		}
 	}
 
 	/**
@@ -1150,7 +1170,8 @@ final class Admin {
 			$args['zmai_error'] = sanitize_key( $error );
 		}
 
-		wp_safe_redirect( add_query_arg( $args, admin_url( 'users.php' ) ) );
+		// Core keeps Users submenu pages under profile.php for people who cannot list users.
+		wp_safe_redirect( add_query_arg( $args, admin_url( current_user_can( 'list_users' ) ? 'users.php' : 'profile.php' ) ) );
 		exit;
 	}
 

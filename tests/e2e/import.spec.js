@@ -61,7 +61,8 @@ test.describe('competitor importer', () => {
   test('subscriber cannot view importer or execute admin-post', async ({page}) => {
     await login(page);
     const response = await page.goto(importer);
-    expect(response.status()).toBe(403);
+    // WordPress 7.2 answers 404 for an admin page that is not registered for the current user; earlier versions answer 403.
+    expect([403, 404]).toContain(response.status());
     const result = await page.request.post('/wp-admin/admin-post.php', {form:{action:'zmai_import_start', source:data.source, revision:'0', run_token:'bad', site_id:'1'}});
     expect(result.status()).toBe(403);
   });

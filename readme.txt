@@ -185,7 +185,7 @@ Fixes a privacy issue. Logged-out visitors could read an avatar's owner ID and t
 
 = 3.3.0 =
 
-Stops generating avatar crops on unrelated uploads, adds crisp 2× retina avatar renditions, hides avatar attachments from the Media Library by default, adds local-only Gravatar-free mode, interactive focal-point/zoom cropping, per-role defaults, core Users list status column/views, live block editor preview, and `wp zmai regenerate`.
+Stops generating avatar crops on unrelated uploads and hides avatar attachments from the Media Library. Adds 2× retina avatars, a local-only mode without Gravatar, focal-point and zoom cropping, per-role defaults, a Users list status column, a block editor preview, and `wp zmai regenerate`.
 
 = 3.2.0 =
 
@@ -209,6 +209,7 @@ Major security and standards rewrite. Existing settings and legacy JPG avatars a
 
 * Stored avatar attachments with private status. Until now a logged-out visitor could read an avatar attachment's owner ID and the address of its uncropped original from `/wp/v2/media/<id>`, `/wp/v2/media?include=<ids>`, `?attachment_id=<id>` or oEmbed. Avatars uploaded before this version are switched the next time an administrator opens wp-admin on each site.
 * Remembered each comment-email lookup for the rest of the request. A guest comment avatar used to cost two database queries every time it was rendered. It now costs one query for each distinct email address.
+* Fixed the redirect after an upload or removal on the admin avatar page. Subscribers were sent to an address where the page loaded without a title, and PHP 8.1 or later logged a deprecation notice each time.
 * Tested with WordPress 7.2.
 
 = 3.3.0 =

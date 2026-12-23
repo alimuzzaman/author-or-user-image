@@ -10,30 +10,40 @@ its dependencies, fixture credentials, traces or reports in the plugin ZIP.
 
 ## Prepared local fixture
 
-Use only the marked disposable `compat-sites/wp713` site for this task.
-It has synthetic users `mayachen` and `morganreed`, with subscriber and
-administrator roles. Their public fixture password is
-`Local-avatar-demo-2026!`. `E2E_PASSWORD` can override it for a separately
-prepared local fixture. Never use this password on another service.
+Use only a disposable local single-site install that has an empty
+`.zmai-test-instance` file in its root and `WP_ENVIRONMENT_TYPE` set to `local`.
+Activate a block theme whose single-post template shows comment avatars, such as
+Twenty Twenty-Five, and point the site's active plugin at the candidate.
 
-The fixture setup and checks are recorded in the sibling scratch
-`e2e-artifacts/fixture-setup.txt`. `fixture.json` must contain `post.id` and
-`subscriber.id`. The published fixture post uses `[aoui_e2e_author]`, implemented
-by a local-only MU plugin in the disposable site. Its `.aoui-e2e-author-card img`
-is actual WordPress `get_avatar()` output, not injected browser markup.
-The shortcode and mail/network guards are test infrastructure, not plugin code.
-The three PNG inputs in `fixtures/` are synthetic illustrations.
+`fixture-setup.php` builds the rest on a fresh site. It creates the synthetic
+users `mayachen` (subscriber), `morganreed` (administrator) and `rileyfront`
+(subscriber), the posts the specs open, and a must-use helper, then writes
+`fixture.json` and `front-fixture.json` to the artifact directory. The public
+fixture password is `Local-avatar-demo-2026!`. `E2E_PASSWORD` can override it for
+a separately prepared fixture. Never use this password on another service.
+
+The helper provides the `[aoui_e2e_author]` shortcode and blocks mail and
+outbound HTTP. Its `.aoui-e2e-author-card img` is actual WordPress `get_avatar()`
+output, not injected browser markup. The shortcode and guards are test
+infrastructure, not plugin code. The three PNG inputs in `fixtures/` are
+synthetic illustrations.
 
 ```sh
-cd /Users/alim/Sites/git/.scratch/author-or-user-image/security-oct18/fix-candidate/tests/e2e
-npm ci --ignore-scripts --no-audit --no-fund
-export E2E_WP_PATH=/Users/alim/Sites/git/.scratch/author-or-user-image/security-oct18/compat-sites/wp713
-export E2E_ARTIFACT_DIR=/Users/alim/Sites/git/.scratch/author-or-user-image/security-oct18/e2e-artifacts
+cd tests/e2e
+export E2E_WP_PATH=/absolute/disposable/wordpress
+export E2E_ARTIFACT_DIR=/absolute/scratch/e2e-artifacts
 export PLAYWRIGHT_BROWSERS_PATH="$HOME/Library/Caches/ms-playwright"
+mkdir -p "$E2E_ARTIFACT_DIR"
+wp --path="$E2E_WP_PATH" eval-file "$PWD/fixture-setup.php" "$E2E_ARTIFACT_DIR"
+npm ci --ignore-scripts --no-audit --no-fund
+npx playwright install chromium
 npm run test:local
 export E2E_SCREENSHOT_DIR="$E2E_ARTIFACT_DIR/gallery"
 npm run screenshots:local
 ```
+
+`npm run test:local` skips the importer specs, because their fixture must be
+prepared after the server address is known. The combined run below covers them.
 
 The local runner checks the disposable marker and local environment, selects a
 free loopback port, sets only the fixture home/site URLs, starts Herd PHP,
@@ -63,7 +73,7 @@ E2E_BASE_URL=http://127.0.0.1:18973 npm test
 Point that server's active plugin at the candidate and prepare the same fixture
 before claiming candidate validation. The local runner does not change the
 plugin symlink or PHP source. Record the exact active plugin source/version
-with each run. This task's wp713 symlink initially targets the original checkout.
+with each run.
 
 Tests deliberately fail on missing notices, broken avatar image loads, rejected
 valid uploads, accepted unauthorized operations and broken fallback behavior.
@@ -73,7 +83,7 @@ to distinguish capability enforcement from an expired/mismatched nonce.
 
 ## Scope
 
-Chromium desktop, single-site WordPress 7.1.3, SQLite, Herd PHP. No multisite,
+Chromium desktop, single-site WordPress 7.2, SQLite, Herd PHP. No multisite,
 MySQL, mobile, accessibility audit, concurrency, network deletion or release
 packaging assertion is covered here. External Gravatar delivery is blocked by
 the local fixture; default-removal asserts its URL, not remote image loading.
@@ -97,14 +107,16 @@ WP-CLI if needed. Normal success/failure and handled signals stop PHP and
 restore both URLs independently. Browser workers may require separate shutdown
 after abrupt cancellation; verify the runner's loopback port is closed.
 
-The combined 3.1 run also needs `front-fixture.json` in the artifact directory
-with numeric `user`, `post`, `page` and a synthetic `login`. Create the post with
-the dynamic upload block and the page with two upload shortcodes using local
-WP-CLI. Set `E2E_IMPORT_FIXTURE_JSON` to the JSON produced by
+The combined run uses an already-running server, so the importer fixture can
+record that server's address. Set the site's `home` and `siteurl` to the
+loopback address, start PHP there, then set `E2E_BASE_URL` to it and
+`E2E_IMPORT_FIXTURE_JSON` to the JSON produced by
 `tests/import-e2e-fixture.php prepare <absolute-phase3-scratch-path>`. Export
 `ZMAI_TEST_SCRATCH_ROOT` as the directory that contains that path. Prepare
 after assigning the loopback home/site URLs so its front URL uses that server.
 Run all specs with one worker, then use the matching `cleanup` fixture action
-before restoring URLs. An importer spec skipped for missing fixture data does
+before restoring URLs. The importer specs leave a running job behind, so run
+`cleanup` and `prepare` again before the screenshot spec, which expects the
+importer's start button. An importer spec skipped for missing fixture data does
 not satisfy the combined gate. The front-end native-form cases disable JS; the
 editor and importer progressive-enhancement cases enable it.

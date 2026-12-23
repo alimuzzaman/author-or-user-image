@@ -28,6 +28,7 @@ async function upload(page, name = 'maya', field = 'user_avatar') {
   await input.setInputFiles(path.join(__dirname, 'fixtures', `${name}.png`));
   await input.locator('..').getByRole('button', { name: 'Upload image', exact: true }).click();
   await expect(page.locator('.notice-success')).toContainText('The image was uploaded.');
+  await expect(page).toHaveTitle(/^Author or User Image /);
   const card = field === 'default_avatar' ? page.locator('.zmai-card').filter({has:page.getByRole('heading',{name:'Site default avatar',exact:true})}) : page.locator('.zmai-card').filter({has:page.getByRole('heading',{name:'Your avatar',exact:true})});
   const image = card.locator('.zmai-avatar-preview');
   await expect(image).toBeVisible();
@@ -51,6 +52,9 @@ async function expectAvatar(page, selector, filename) {
   await expect(img).toBeVisible();
   await expect.poll(() => img.evaluate(el => el.complete && el.naturalWidth > 0)).toBe(true);
 }
+function wpEval(code) {
+  return execFileSync(process.env.E2E_PHP || '/Users/alim/Library/Application Support/Herd/bin/php85', ['/usr/local/bin/wp', `--path=${process.env.E2E_WP_PATH}`, 'eval', code], {encoding:'utf8'}).trim();
+}
 function resetUploadRates() {
   const ids = [fixture.subscriberId, fixture.admin?.id].filter(Number.isInteger);
   execFileSync(process.env.E2E_PHP || '/Users/alim/Library/Application Support/Herd/bin/php85', [
@@ -58,4 +62,4 @@ function resetUploadRates() {
     `$ids=json_decode('${JSON.stringify(ids)}',true);foreach($ids as $id){delete_user_meta($id,AuthorOrUserImage\\Image_Store::user_meta_key(AuthorOrUserImage\\Image_Store::UPLOAD_RATE_META));}`
   ], {encoding:'utf8'});
 }
-module.exports = {resetUploadRates, expect, artifacts, fixture, avatarPage, managePage, login, upload, remove, front, expectAvatar};
+module.exports = {wpEval, resetUploadRates, expect, artifacts, fixture, avatarPage, managePage, login, upload, remove, front, expectAvatar};
