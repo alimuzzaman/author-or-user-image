@@ -4,7 +4,7 @@ Tags: local avatar, profile picture, gravatar alternative
 Requires at least: 6.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 3.6.0
+Stable tag: 3.7.0
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -28,11 +28,12 @@ Features include:
 * A WordPress REST API (`author-or-user-image/v1`) for authenticated avatar, role-default, block-list, bulk, and settings management.
 * An importer for avatars from Simple Local Avatars, One User Avatar, WP User Avatar, WP User Avatars, and User Profile Picture / Metronet, available in admin and via WP-CLI (`wp zmai import`).
 * Large photos are shrunk in the browser before upload, so a phone photo over the size limits still works.
+* An optional WP-CLI command that copies existing Gravatar images into the site as local avatars (`wp zmai gravatar import`).
 * WP-CLI commands to set a user's avatar from a file on the server, remove it, or list the users who have one (`wp zmai avatar`).
 * Personal-data export and erasure integration.
 * Upgrade migration for images and blocked-user settings created by older versions.
 
-The plugin does not send image or user data to an external service.
+The plugin does not send image or user data to an external service on its own. One optional command, `wp zmai gravatar import`, contacts Gravatar when a server operator runs it. See **External services** below.
 
 == Installation ==
 
@@ -118,6 +119,12 @@ On the Profile screen, `Users > Author or User Image`, and the front-end upload 
 
 Plugin-owned avatar attachments are hidden from the Media Library Grid, List, and REST collections by default. To display them to authorized Media Library users, return `true` from the `zmai_show_avatars_in_media_library` filter. Because the attachments are private since 3.3.1, they then appear only for users who can read private posts, which by default means editors and administrators. Note that WordPress's Media Library list-view summary counts query the database directly and may still include hidden attachments.
 
+= How do I copy existing Gravatar images into the site? =
+
+Run `wp zmai gravatar import --dry-run` to see how many users would be looked up, then `wp zmai gravatar import`. For each user of the site who has no avatar here, the server asks Gravatar for the image that belongs to the user's email address and stores it as a private local avatar. Users who uploaded or removed an avatar, and accounts with uploads disabled, are left alone and are not looked up. `--role`, `--user-ids`, `--limit` and `--rating` narrow the run. Running it again only looks up users who still have no avatar.
+
+The command needs WP-CLI. There is no button for it in wp-admin, and the plugin never runs it by itself.
+
 = Can I disable Gravatar completely? =
 
 Yes. Under **Users > Avatar Management > Settings**, enable **Local-only mode** and choose either **Local silhouette** (role/site default or bundled local silhouette SVG) or **Local initials** (role/site default or local SVG initials derived strictly from public display names). When enabled, no avatar requests are sent to Gravatar. Sites that block unauthenticated REST API routes should allowlist `author-or-user-image/v1/initials` or choose **Local silhouette**.
@@ -169,6 +176,21 @@ On multisite, each site imports only its own users and local media. A shared ava
 
 The importer does not migrate source settings or ratings, sync avatars across a network, or import remote files. The bounded skip list contains user IDs and fixed reason codes only; it stores no source URL or file path and is replaced when you start a new job.
 
+== External services ==
+
+The plugin contacts one external service, and only when a server operator runs the WP-CLI command `wp zmai gravatar import`. Without that command the plugin makes no outbound requests.
+
+The command asks [Gravatar](https://gravatar.com/), a service of Automattic Inc., for the avatar image of each selected user who has no avatar on the site. For each of those users the site's server sends one HTTPS request to `secure.gravatar.com` with:
+
+* a SHA-256 hash of the user's email address, lower-cased;
+* the requested image size and the highest content rating to accept;
+* the server's IP address, as with any request.
+
+The email address itself, the user's name and the site's address are not sent. An image that comes back is stored on the site as that user's avatar.
+
+Gravatar's terms of service: https://wordpress.com/tos/
+Gravatar's privacy policy: https://automattic.com/privacy/
+
 == Screenshots ==
 
 1. Upload, replace, or remove your avatar from your profile menu.
@@ -180,6 +202,10 @@ The importer does not migrate source settings or ratings, sync avatars across a 
 7. Import avatars from one detected source plugin at a time, and see progress and results on the Avatar Migration tab.
 
 == Upgrade Notice ==
+
+= 3.7.0 =
+
+Adds `wp zmai gravatar import`, an optional command that copies existing Gravatar images into the site as local avatars. Nothing is sent to Gravatar unless you run it.
 
 = 3.6.0 =
 
@@ -218,6 +244,14 @@ Fixes privacy erasure and avatar cleanup during user deletion. Release metadata 
 Major security and standards rewrite. Existing settings and legacy JPG avatars are migrated automatically and remain available as fallbacks.
 
 == Changelog ==
+
+= 3.7.0 =
+
+* Added `wp zmai gravatar import`. For each user of the site who has no avatar, the server asks Gravatar for the user's image and stores it as a private local avatar. This helps a site switch to Local-only mode without losing the pictures its users already have.
+* The command is the only part of the plugin that contacts an external service, and it runs only when a server operator starts it. It asks for confirmation first; `--dry-run` reports how many users would be looked up and sends nothing.
+* Gravatar receives a SHA-256 hash of each looked-up user's email address and the server's IP address. The readme has a new External services section with the details.
+* Users who uploaded or removed an avatar, and accounts with uploads disabled, are not looked up.
+* `--role`, `--user-ids`, `--limit` (default 500) and `--rating` (default `g`) narrow a run. The command stops when Gravatar limits requests or cannot be reached three times in a row.
 
 = 3.6.0 =
 

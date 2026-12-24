@@ -85,6 +85,10 @@ wp --path=/absolute/disposable/wordpress --require=/absolute/plugin/tests/candid
 wp --path=/absolute/disposable/wordpress --require=/absolute/plugin/tests/candidate-bootstrap.php eval-file /absolute/plugin/tests/release-340.php
 ```
 
+`release-370.php` covers the Gravatar import and `wp zmai gravatar import`.
+`tests/gravatar-stub.php` answers in place of gravatar.com, so the suite sends
+nothing to the network.
+
 `release-350.php` covers setting an avatar from a local file and the
 `wp zmai avatar set`, `remove` and `list` commands.
 

@@ -18,6 +18,7 @@ Use a local avatar or profile picture for registered WordPress users, with a sit
 - `wp zmai regenerate` to rebuild squares after the configured avatar size changes. Each avatar keeps its saved crop.
 - Read-only lifecycle lock diagnostics under **Users > Avatar Management > Settings** and exact-token WP-CLI recovery commands (`wp zmai locks`).
 - Photos larger than the upload limits are shrunk in the browser before upload, so a phone photo no longer fails with a size error.
+- `wp zmai gravatar import` copies existing Gravatar images into the site as local avatars. It is the only feature that contacts an external service, and it runs only when an operator starts it.
 - `wp zmai avatar set|remove|list` to set a user's avatar from a file on the server, remove it, or list the users who have one.
 - Background data upgrades through WP-Cron, `wp zmai upgrade`, and **Tools > Site Health** checks for image support and upgrade state.
 - Personal-data export/erasure integration, multisite-safe cleanup on account deletion, and optional opted-in uninstall cleanup.
@@ -51,6 +52,7 @@ wp zmai upgrade [--passes=<n>] [--format=table|json]
 wp zmai avatar set <user> <file> [--format=table|json]
 wp zmai avatar remove <user> [--yes]
 wp zmai avatar list [--format=table|json|csv|ids|count]
+wp zmai gravatar import [--user-ids=<ids>] [--role=<slug>] [--limit=<n>] [--rating=g|pg|r|x] [--dry-run] [--yes] [--format=table|json]
 ```
 
 ## Shortcode & Block Attributes
@@ -72,7 +74,7 @@ Only presentation attributes are honored; user/URL/default attributes are ignore
 - Release validation and packaging: see [docs/release-checklist.md](docs/release-checklist.md) and run:
   ```sh
   python3 tests/test-release-check.py
-  python3 tools/check-release.py --tag 3.6.0 --zip-output /tmp/author-or-user-image.zip
+  python3 tools/check-release.py --tag 3.7.0 --zip-output /tmp/author-or-user-image.zip
   ```
 - Disposable local WordPress test suites (PHP unit/integration, HTTP multipart, concurrency, REST, CLI, and Playwright E2E): see [tests/README.md](tests/README.md) and [tests/e2e/README.md](tests/e2e/README.md).
 - Lifecycle recovery documentation: [docs/lifecycle-recovery.md](docs/lifecycle-recovery.md).

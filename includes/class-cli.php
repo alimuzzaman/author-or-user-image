@@ -73,6 +73,7 @@ final class CLI {
 		\WP_CLI::add_command( 'zmai avatar set', array( self::$instance, 'avatar_set' ) );
 		\WP_CLI::add_command( 'zmai avatar remove', array( self::$instance, 'avatar_remove' ) );
 		\WP_CLI::add_command( 'zmai avatar list', array( self::$instance, 'avatar_list' ) );
+		\WP_CLI::add_command( 'zmai gravatar import', array( self::$instance, 'gravatar_import' ) );
 	}
 
 	/**
@@ -832,6 +833,166 @@ final class CLI {
 			return;
 		}
 		\WP_CLI\Utils\format_items( $format, $rows, array( 'user_id', 'user_login', 'attachment_id', 'url' ) );
+	}
+
+	/**
+	 * Copy Gravatar images into this site as local avatars.
+	 *
+	 * This is the only command that contacts an external service. For every selected user who
+	 * has no avatar here, this server asks gravatar.com for the image that belongs to a SHA-256
+	 * hash of the user's email address. Gravatar receives that hash and this server's IP address.
+	 * An image that comes back is checked, stripped of metadata and stored as a private
+	 * attachment. Users who uploaded or removed an avatar, and accounts with uploads disabled,
+	 * are left alone and are not asked about.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--user-ids=<ids>]
+	 * : Comma-separated user IDs. Default: every user of this site.
+	 *
+	 * [--role=<slug>]
+	 * : Only users with this role.
+	 *
+	 * [--limit=<number>]
+	 * : Most requests to send to Gravatar in this run. Default: 500.
+	 *
+	 * [--rating=<rating>]
+	 * : Highest Gravatar rating to accept (g, pg, r, x). Default: g.
+	 *
+	 * [--dry-run]
+	 * : Count the users who would be asked about. Sends nothing.
+	 *
+	 * [--yes]
+	 * : Skip the confirmation prompt.
+	 *
+	 * [--format=<format>]
+	 * : Output format (table, json). Default: table.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp zmai gravatar import --dry-run
+	 *     wp zmai gravatar import --role=author --yes
+	 *
+	 * @param array $args       Positional arguments.
+	 * @param array $assoc_args Associative options.
+	 * @return void
+	 */
+	public function gravatar_import( $args, $assoc_args ) {
+		unset( $args );
+		$format  = $this->avatar_format( $assoc_args, array( 'table', 'json' ) );
+		$dry_run = (bool) \WP_CLI\Utils\get_flag_value( $assoc_args, 'dry-run', false );
+		$rating  = \WP_CLI\Utils\get_flag_value( $assoc_args, 'rating', 'g' );
+		$limit   = \WP_CLI\Utils\get_flag_value( $assoc_args, 'limit', '500' );
+		$role    = \WP_CLI\Utils\get_flag_value( $assoc_args, 'role', '' );
+		if ( ! is_string( $rating ) || ! in_array( $rating, Gravatar_Import::RATINGS, true ) ) {
+			\WP_CLI::error( 'Rating must be g, pg, r or x.' );
+		}
+		if ( ! is_scalar( $limit ) || 1 !== preg_match( '/^[1-9][0-9]{0,5}$/D', (string) $limit ) ) {
+			\WP_CLI::error( 'Provide a positive integer for --limit.' );
+		}
+		$limit = (int) $limit;
+		if ( isset( $assoc_args['role'] ) && ( ! is_string( $role ) || ! $this->store->is_valid_role_slug( $role ) || ! wp_roles()->is_role( $role ) ) ) {
+			\WP_CLI::error( 'No role on this site has that slug.' );
+		}
+		if ( isset( $assoc_args['role'], $assoc_args['user-ids'] ) ) {
+			\WP_CLI::error( 'Specify at most one of --user-ids and --role.' );
+		}
+		$query = array(
+			'fields'  => 'ID',
+			'orderby' => 'ID',
+			'order'   => 'ASC',
+			'number'  => 200,
+		);
+		if ( isset( $assoc_args['user-ids'] ) ) {
+			$ids = is_string( $assoc_args['user-ids'] ) ? array_map( 'trim', explode( ',', $assoc_args['user-ids'] ) ) : array();
+			foreach ( $ids as $id ) {
+				if ( 1 !== preg_match( '/^[1-9][0-9]*$/D', $id ) ) {
+					\WP_CLI::error( 'Invalid --user-ids value. Provide comma-separated positive integer user IDs.' );
+				}
+			}
+			if ( ! $ids ) {
+				\WP_CLI::error( 'Invalid --user-ids value. Provide comma-separated positive integer user IDs.' );
+			}
+			$query['include'] = array_values( array_unique( array_map( 'intval', $ids ) ) );
+		}
+		if ( '' !== $role && is_string( $role ) ) {
+			$query['role'] = $role;
+		}
+		if ( ! $dry_run ) {
+			\WP_CLI::confirm( 'This server will send a SHA-256 hash of each selected user\'s email address to gravatar.com and store the images that come back as their avatars. Continue?', $assoc_args );
+		}
+
+		$importer = new Gravatar_Import( $this->store );
+		$report   = array(
+			'dry_run'     => $dry_run,
+			'users'       => 0,
+			'requests'    => 0,
+			'imported'    => 0,
+			'no_gravatar' => 0,
+			'skipped'     => 0,
+			'failed'      => 0,
+			'stopped'     => '',
+		);
+		$failures = 0;
+		$page     = 1;
+		do {
+			$query['paged'] = $page;
+			$ids            = get_users( $query );
+			$more           = 200 === count( $ids );
+			foreach ( $ids as $id ) {
+				$id = (int) $id;
+				++$report['users'];
+				Image_Store::reset_request_cache();
+				if ( ! $importer->is_candidate( $id ) ) {
+					++$report['skipped'];
+					continue;
+				}
+				if ( $report['requests'] >= $limit ) {
+					$report['stopped'] = 'limit';
+					break 2;
+				}
+				++$report['requests'];
+				if ( $dry_run ) {
+					continue;
+				}
+				$result = $importer->import_user( $id, $rating );
+				if ( is_wp_error( $result ) ) {
+					++$report['failed'];
+					$code     = $result->get_error_code();
+					$failures = 'zmai_gravatar_unreachable' === $code ? $failures + 1 : 0;
+					if ( 'zmai_gravatar_rate_limited' === $code || $failures >= 3 ) {
+						$report['stopped'] = 'zmai_gravatar_rate_limited' === $code ? 'rate_limited' : 'unreachable';
+						break 2;
+					}
+					continue;
+				}
+				$failures = 0;
+				if ( 'imported' === $result['status'] ) {
+					++$report['imported'];
+				} elseif ( 'none' === $result['status'] ) {
+					++$report['no_gravatar'];
+				} else {
+					++$report['skipped'];
+				}
+				// Stay well under Gravatar's request limits.
+				usleep( 100000 );
+			}
+			++$page;
+		} while ( $more );
+
+		if ( 'json' === $format ) {
+			\WP_CLI::line( (string) wp_json_encode( $report ) );
+		} else {
+			\WP_CLI\Utils\format_items( 'table', array( $report ), array_keys( $report ) );
+		}
+		if ( in_array( $report['stopped'], array( 'rate_limited', 'unreachable' ), true ) ) {
+			\WP_CLI::error( 'rate_limited' === $report['stopped'] ? 'Gravatar is limiting requests from this server. Run the command again later; users who already have an avatar are skipped.' : 'Gravatar could not be reached three times in a row. Check the server\'s outbound HTTPS access and run the command again.' );
+		}
+		if ( $dry_run ) {
+			\WP_CLI::success( sprintf( '%d users would be asked about at Gravatar. Nothing was sent.', $report['requests'] ) );
+			return;
+		}
+		\WP_CLI::success( sprintf( 'Imported %1$d Gravatar images. %2$d users have none.', $report['imported'], $report['no_gravatar'] ) );
 	}
 
 	/**
