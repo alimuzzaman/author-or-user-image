@@ -207,8 +207,8 @@ test.describe('block editor', () => {
       await expect(page.locator('#wpadminbar')).toBeVisible();
       await page.goto(`/wp-admin/post.php?post=${draft}&action=edit`);
       await page.waitForFunction(() => window.wp?.data?.select('core/block-editor')?.getBlocks && window.wp?.blocks?.getBlockType('author-or-user-image/avatar-upload'));
-      const close = page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true });
-      if (await close.count() && await close.first().isVisible()) await close.first().click();
+      // The starter-pattern dialog can open at any moment after the editor loads.
+      await page.addLocatorHandler(page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }), async close => { await close.first().click(); });
       await page.evaluate(() => wp.data.dispatch('core/block-editor').insertBlocks(wp.blocks.createBlock('author-or-user-image/avatar-upload')));
       await expect(page.frameLocator('iframe[name="editor-canvas"]').getByText('On the published page, signed-in visitors can manage their own avatar.', { exact: false })).toBeVisible();
       await page.getByRole('button', { name: 'Save draft', exact: true }).click();

@@ -17,6 +17,18 @@ defined( 'ABSPATH' ) || exit;
  * Connects avatar storage to WordPress.
  */
 final class Plugin {
+	/** WP-Cron hook that runs the data upgrade without an administrator visit. */
+	const UPGRADE_HOOK = 'zmai_data_upgrade';
+
+	/** Per-version count of scheduled upgrade passes. */
+	const UPGRADE_ATTEMPTS_OPTION = 'zmai_data_upgrade_attempts';
+
+	/** Scheduled passes allowed for one plugin version. */
+	const UPGRADE_MAX_ATTEMPTS = 20;
+
+	/** Seconds between scheduled passes after the first. */
+	const UPGRADE_RETRY_DELAY = 600;
+
 	/**
 	 * Singleton instance.
 	 *
@@ -83,6 +95,15 @@ final class Plugin {
 	}
 
 	/**
+	 * Deactivation callback.
+	 *
+	 * @return void
+	 */
+	public static function deactivate() {
+		wp_clear_scheduled_hook( self::UPGRADE_HOOK );
+	}
+
+	/**
 	 * Register runtime hooks.
 	 */
 	private function __construct() {
@@ -103,6 +124,8 @@ final class Plugin {
 		add_action( 'delete_user', array( $this, 'delete_user_data' ) );
 		add_action( 'wpmu_delete_user', array( $this, 'delete_network_user_data' ) );
 		add_action( 'deleted_user', array( $this, 'finish_user_deletion' ) );
+		add_action( 'init', array( $this, 'schedule_data_upgrade' ) );
+		add_action( self::UPGRADE_HOOK, array( $this, 'run_scheduled_data_upgrade' ) );
 
 		if ( is_admin() ) {
 			new Admin( $this->store );
@@ -115,6 +138,7 @@ final class Plugin {
 		}
 
 		new Front_End( $this->store );
+		new Site_Health( $this->store, $this->migration );
 		new Privacy( $this->store, $this->cleanup );
 		new REST_API( $this->store );
 
@@ -244,6 +268,61 @@ final class Plugin {
 		if ( current_user_can( 'manage_options' ) ) {
 			$this->migration->maybe_migrate();
 		}
+	}
+
+	/**
+	 * Queue the data upgrade for WP-Cron when this site's data is behind the installed version.
+	 *
+	 * Without this, a site waits for an administrator to open wp-admin. Attempts are
+	 * counted per version so a site whose upgrade cannot finish stops retrying.
+	 *
+	 * @return void
+	 */
+	public function schedule_data_upgrade() {
+		if ( version_compare( (string) get_option( Image_Store::VERSION_OPTION, '0' ), ZMAI_VERSION, '>=' ) || wp_next_scheduled( self::UPGRADE_HOOK ) ) {
+			return;
+		}
+		$attempts = $this->data_upgrade_attempts();
+		if ( $attempts >= self::UPGRADE_MAX_ATTEMPTS ) {
+			return;
+		}
+		wp_schedule_single_event( time() + ( $attempts > 0 ? self::UPGRADE_RETRY_DELAY : 0 ), self::UPGRADE_HOOK );
+	}
+
+	/**
+	 * WP-Cron callback: run one bounded pass of the data upgrade.
+	 *
+	 * @return void
+	 */
+	public function run_scheduled_data_upgrade() {
+		if ( version_compare( (string) get_option( Image_Store::VERSION_OPTION, '0' ), ZMAI_VERSION, '>=' ) ) {
+			delete_option( self::UPGRADE_ATTEMPTS_OPTION );
+			return;
+		}
+		update_option(
+			self::UPGRADE_ATTEMPTS_OPTION,
+			array(
+				'version'  => ZMAI_VERSION,
+				'attempts' => $this->data_upgrade_attempts() + 1,
+			)
+		);
+		$this->migration->maybe_migrate();
+		if ( version_compare( (string) get_option( Image_Store::VERSION_OPTION, '0' ), ZMAI_VERSION, '>=' ) ) {
+			delete_option( self::UPGRADE_ATTEMPTS_OPTION );
+		}
+	}
+
+	/**
+	 * Return how many scheduled upgrade passes have run for the installed version.
+	 *
+	 * @return int
+	 */
+	private function data_upgrade_attempts() {
+		$state = get_option( self::UPGRADE_ATTEMPTS_OPTION, array() );
+		if ( ! is_array( $state ) || ! isset( $state['version'], $state['attempts'] ) || ZMAI_VERSION !== $state['version'] ) {
+			return 0;
+		}
+		return absint( $state['attempts'] );
 	}
 
 	/**

@@ -46,6 +46,7 @@ final class Admin {
 
 		add_action( 'admin_notices', array( $this, 'policy_notice' ) );
 		add_action( 'admin_menu', array( $this, 'register_pages' ) );
+		add_filter( 'plugin_action_links_' . plugin_basename( ZMAI_FILE ), array( $this, 'add_plugin_action_links' ) );
 		add_action( 'admin_enqueue_scripts', array( $this, 'enqueue_assets' ) );
 		add_action( 'admin_post_zmai_save_avatar', array( $this, 'save_avatar' ) );
 		add_action( 'admin_post_zmai_remove_avatar', array( $this, 'remove_avatar' ) );
@@ -86,6 +87,24 @@ final class Admin {
 			'author-or-user-image-manage',
 			array( $this, 'render_management_page' )
 		);
+	}
+
+	/**
+	 * Add a Settings link to this plugin's row on the Plugins screen.
+	 *
+	 * @param array<string,string> $links Existing action links.
+	 * @return array<string,string>
+	 */
+	public function add_plugin_action_links( $links ) {
+		if ( ! is_array( $links ) || is_network_admin() || ! current_user_can( 'manage_options' ) ) {
+			return $links;
+		}
+		$settings = sprintf(
+			'<a href="%1$s">%2$s</a>',
+			esc_url( admin_url( 'users.php?page=author-or-user-image-manage&tab=settings' ) ),
+			esc_html__( 'Settings', 'author-or-user-image' )
+		);
+		return array_merge( array( 'zmai_settings' => $settings ), $links );
 	}
 
 	/**

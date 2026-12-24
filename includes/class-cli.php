@@ -69,6 +69,7 @@ final class CLI {
 		\WP_CLI::add_command( 'zmai locks list', array( self::$instance, 'locks_list' ) );
 		\WP_CLI::add_command( 'zmai locks unlock', array( self::$instance, 'locks_unlock' ) );
 		\WP_CLI::add_command( 'zmai regenerate', array( self::$instance, 'regenerate' ) );
+		\WP_CLI::add_command( 'zmai upgrade', array( self::$instance, 'upgrade' ) );
 	}
 
 	/**
@@ -462,6 +463,69 @@ final class CLI {
 		}
 
 		\WP_CLI::success( sprintf( 'Released lock %s.', $name ) );
+	}
+
+	/**
+	 * Finish the data upgrade for the installed plugin version on the current site.
+	 *
+	 * Makes avatar attachments from before 3.3.1 private and moves legacy avatar files into
+	 * the Media Library. The same upgrade runs through WP-Cron and when an administrator
+	 * opens wp-admin; this command finishes it in one go.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--passes=<number>]
+	 * : Most upgrade passes to run. Each pass is bounded. Default: 50.
+	 *
+	 * [--format=<format>]
+	 * : Output format (table, json). Default: table.
+	 *
+	 * @param array $args       Positional arguments.
+	 * @param array $assoc_args Associative options.
+	 * @return void
+	 */
+	public function upgrade( $args, $assoc_args ) {
+		unset( $args );
+		$format = (string) \WP_CLI\Utils\get_flag_value( $assoc_args, 'format', 'table' );
+		$passes = \WP_CLI\Utils\get_flag_value( $assoc_args, 'passes', '50' );
+		if ( ! in_array( $format, array( 'table', 'json' ), true ) ) {
+			\WP_CLI::error( 'Format must be table or json.' );
+		}
+		if ( ! is_scalar( $passes ) || 1 !== preg_match( '/^[1-9][0-9]{0,3}$/D', (string) $passes ) ) {
+			\WP_CLI::error( 'Provide a positive integer for --passes.' );
+		}
+		$passes = (int) $passes;
+		if ( $this->migration->has_release_failure() ) {
+			\WP_CLI::error( 'An earlier upgrade left its lock behind. Run "wp zmai locks list", confirm no upgrade is running, and release it with "wp zmai locks unlock" first.' );
+		}
+
+		$is_current = function () {
+			$this->store->clear_option_cache( Image_Store::VERSION_OPTION );
+			return version_compare( (string) get_option( Image_Store::VERSION_OPTION, '0' ), ZMAI_VERSION, '>=' );
+		};
+		$ran        = 0;
+		while ( $ran < $passes && ! $is_current() ) {
+			$this->migration->maybe_migrate();
+			++$ran;
+		}
+
+		$public = $this->store->count_public_owned_attachments();
+		$report = array(
+			'plugin_version'     => ZMAI_VERSION,
+			'data_version'       => (string) get_option( Image_Store::VERSION_OPTION, '0' ),
+			'passes'             => $ran,
+			'public_attachments' => is_wp_error( $public ) ? 'unknown' : $public,
+			'complete'           => $is_current(),
+		);
+		if ( 'json' === $format ) {
+			\WP_CLI::line( (string) wp_json_encode( $report ) );
+		} else {
+			\WP_CLI\Utils\format_items( 'table', array( $report ), array_keys( $report ) );
+		}
+		if ( ! $report['complete'] ) {
+			\WP_CLI::error( 'The upgrade did not finish. Another process may hold a lock, or a legacy file keeps failing. Run the command again, and check "wp zmai locks list" if it still stops here.' );
+		}
+		\WP_CLI::success( $ran > 0 ? 'Avatar data is upgraded.' : 'Avatar data was already up to date.' );
 	}
 
 	/**

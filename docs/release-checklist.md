@@ -1,6 +1,6 @@
 # Release checklist
 
-The release is `3.3.1`. The tag, PHP plugin header, `ZMAI_VERSION`, and readme
+The release is `3.4.0`. The tag, PHP plugin header, `ZMAI_VERSION`, and readme
 Stable tag must all match. The minimums remain WordPress 6.6 and PHP 7.4. The
 readme declares WordPress 7.2 as its tested series; runtime fixtures use 7.2.
 
@@ -13,13 +13,13 @@ mismatches, missing production files, unexpected distributable paths, and any
 
 ```sh
 PLUGIN_DIR=/absolute/path/to/author-or-user-image
-PACKAGE_ZIP=/absolute/path/outside/worktree/author-or-user-image-3.3.1.zip
+PACKAGE_ZIP=/absolute/path/outside/worktree/author-or-user-image-3.4.0.zip
 python3 "$PLUGIN_DIR/tools/check-release.py" \
-  --tag 3.3.1 \
+  --tag 3.4.0 \
   --zip-output "$PACKAGE_ZIP"
 ```
 
-The command prints the SHA-256 digest and the 30 production members. Confirm
+The command prints the SHA-256 digest and the 31 production members. Confirm
 that the archive contains those members only and retains no development files.
 The package check and PHP syntax checks run before the existing WordPress.org
 deploy action receives its SVN credentials.
@@ -89,7 +89,7 @@ PHP_BIN=/absolute/path/to/php-7.4
 WP_CLI_PHAR=/absolute/path/to/wp-cli.phar
 WP_ROOT=/absolute/path/to/disposable/wordpress-6.6-php74
 PLUGIN_DIR=/absolute/path/to/author-or-user-image
-PACKAGE_ZIP=/absolute/path/outside/worktree/author-or-user-image-3.3.1.zip
+PACKAGE_ZIP=/absolute/path/outside/worktree/author-or-user-image-3.4.0.zip
 
 "$PHP_BIN" "$WP_CLI_PHAR" core version --path="$WP_ROOT"
 mkdir -p "$WP_ROOT/wp-content/plugins/author-or-user-image"
@@ -146,7 +146,10 @@ source-data preservation. For 3.3.1 it also covers the private attachment
 status and its backfill. Run `tests/release-331.php` and confirm, logged out,
 that `/wp/v2/media/<id>`, `/wp/v2/media?include=<id>` and `?attachment_id=<id>`
 no longer return an avatar uploaded with 3.3.0 after an administrator has opened
-wp-admin once on the upgraded site.
+wp-admin once on the upgraded site. For 3.4.0 it covers the background upgrade:
+run `tests/release-340.php`, then update a site that holds a 3.3.0 avatar, load
+only front-end pages, run `wp cron event run zmai_data_upgrade` and confirm the
+same routes refuse the avatar without any wp-admin visit.
 
 Exclude pages with personalized upload forms from page caches and allow
 authenticated POSTs to `wp-admin/admin-post.php`.
@@ -154,7 +157,7 @@ authenticated POSTs to `wp-admin/admin-post.php`.
 ## Publish
 
 A human reviews the package digest and recorded results, then separately
-authorizes publishing. Pushing the bare `3.3.1` tag starts the existing deploy
+authorizes publishing. Pushing the bare `3.4.0` tag starts the existing deploy
 workflow. The checker does not create or push tags, and it does not publish by
 itself.
 

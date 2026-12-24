@@ -80,6 +80,14 @@ wp --path=/absolute/disposable/wordpress --require=/absolute/plugin/tests/candid
 wp --path=/absolute/disposable/wordpress --require=/absolute/plugin/tests/candidate-bootstrap.php eval-file /absolute/plugin/tests/release-331.php
 ```
 
+```sh
+wp --path=/absolute/disposable/wordpress --require=/absolute/plugin/tests/candidate-bootstrap.php eval-file /absolute/plugin/tests/release-340.php
+```
+
+`release-340.php` covers the background data upgrade and its retry limit,
+`wp zmai upgrade`, the Site Health tests and info section, and the Plugins
+screen link.
+
 `release-331.php` covers the private attachment status on every upload path,
 the refusals from `/wp/v2/media` and oEmbed, the backfill for avatars stored by
 earlier versions, and the remembered comment-email lookup.

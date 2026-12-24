@@ -1265,6 +1265,22 @@ final class Image_Store {
 	}
 
 	/**
+	 * Count avatar attachments that still have the public status used before 3.3.1.
+	 *
+	 * @internal
+	 * @return int|WP_Error
+	 */
+	public function count_public_owned_attachments() {
+		global $wpdb;
+		try {
+			$count = $this->database_values( $wpdb->prepare( "SELECT COUNT(DISTINCT p.ID) FROM %i p INNER JOIN %i m ON p.ID = m.post_id WHERE p.post_type = 'attachment' AND p.post_status = 'inherit' AND m.meta_key = %s", $wpdb->posts, $wpdb->postmeta, self::ATTACHMENT_OWNER_META ) );
+		} catch ( \Throwable $error ) {
+			return $this->storage_error();
+		}
+		return is_array( $count ) && isset( $count[0] ) ? (int) $count[0] : $this->storage_error();
+	}
+
+	/**
 	 * Confirm core deleted the row and all recorded image files.
 	 *
 	 * @internal

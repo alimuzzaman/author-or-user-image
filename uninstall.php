@@ -47,6 +47,8 @@ function zmai_uninstall_site_data() {
 	delete_option( 'zmai_migration_offset' );
 	delete_option( 'zmai_migration_retry' );
 	delete_option( 'zmai_migration_release_failed' );
+	delete_option( 'zmai_data_upgrade_attempts' );
+	wp_clear_scheduled_hook( 'zmai_data_upgrade' );
 	delete_option( 'zmai_delete_data_on_uninstall' );
 	delete_option( 'author_image_size' );
 	delete_option( 'zm_ai_ban_id' );

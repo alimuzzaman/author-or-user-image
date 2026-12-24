@@ -4,7 +4,7 @@ Tags: local avatar, profile picture, gravatar alternative
 Requires at least: 6.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 3.3.1
+Stable tag: 3.4.0
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -51,9 +51,9 @@ Since 3.3.1 these attachments have private status. WordPress then refuses to sho
 
 = What happens to images from an older version? =
 
-An administrator visit starts a one-time migration. The plugin imports valid legacy JPG files into the Media Library and keeps the old files as a safe fallback. Existing image-size and blocked-user options are also understood and migrated.
+The plugin upgrades its data in the background through WP-Cron after an update. An administrator visit to wp-admin or `wp zmai upgrade` does the same. The plugin imports valid legacy JPG files into the Media Library and keeps the old files as a safe fallback. Existing image-size and blocked-user options are also understood and migrated.
 
-Temporary import failures are retried on a later administrator visit. On multisite, avatars and blocked-upload settings belong to each individual site.
+Temporary import failures are retried on a later background pass or administrator visit. **Tools > Site Health** reports an upgrade that has not finished. On multisite, avatars and blocked-upload settings belong to each individual site.
 
 Imported images are stored separately from explicit uploads and removals, so a legacy import in progress cannot replace a newer user choice.
 
@@ -179,6 +179,10 @@ The importer does not migrate source settings or ratings, sync avatars across a 
 
 == Upgrade Notice ==
 
+= 3.4.0 =
+
+Finishes data upgrades in the background, so avatars from before 3.3.1 become private without waiting for an administrator to open wp-admin. Adds Site Health checks, `wp zmai upgrade` and a Settings link on the Plugins screen.
+
 = 3.3.1 =
 
 Fixes a privacy issue. Logged-out visitors could read an avatar's owner ID and the address of its uncropped original through the REST API and attachment URLs. Open wp-admin once after updating so existing avatars become private.
@@ -204,6 +208,14 @@ Fixes privacy erasure and avatar cleanup during user deletion. Release metadata 
 Major security and standards rewrite. Existing settings and legacy JPG avatars are migrated automatically and remain available as fallbacks.
 
 == Changelog ==
+
+= 3.4.0 =
+
+* Data upgrades now run in the background through WP-Cron. On a site updated to 3.3.1, avatars uploaded earlier stayed publicly readable until an administrator opened wp-admin. They are now switched to private within minutes of the update. The plugin retries an unfinished upgrade every ten minutes, up to 20 times for each version.
+* Added `wp zmai upgrade` to finish the data upgrade from the command line.
+* Added two checks to **Tools > Site Health**. One reports image formats the server cannot process, including JPEG without the EXIF extension. The other reports an unfinished upgrade, avatar attachments that are still public, and an interrupted upgrade lock.
+* Added an Author or User Image section to **Site Health > Info** with the plugin and data versions, avatar size and supported formats. It contains no personal data.
+* Added a Settings link to the plugin's row on the Plugins screen.
 
 = 3.3.1 =
 
