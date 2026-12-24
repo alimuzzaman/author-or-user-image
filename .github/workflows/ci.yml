@@ -60,6 +60,7 @@ jobs:
             node --check "$file" || exit 1
           done
           node tests/import-controls.js
+          node tests/crop-picker-shrink.test.js
 
   wpcs:
     name: WordPress Coding Standards

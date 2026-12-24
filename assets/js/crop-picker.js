@@ -9,6 +9,96 @@
 		previewLabel: 'Square preview'
 	};
 
+	var LIMITS = {
+		maxDimension: Number(LABELS.maxDimension) || 0,
+		maxBytes: Number(LABELS.maxBytes) || 0
+	};
+	// Longest side of the smaller copy, tried in order until one fits the byte limit.
+	var SHRINK_SIDES = [2048, 1024];
+
+	/**
+	 * Sizes to try for a photo the server would refuse. Empty when the photo is within the limits.
+	 */
+	function shrinkPlan(width, height, bytes, limits) {
+		var plan = [];
+		if (!(width >= 1) || !(height >= 1) || !limits) {
+			return plan;
+		}
+		var tooWide = limits.maxDimension > 0 && (width > limits.maxDimension || height > limits.maxDimension);
+		var tooHeavy = limits.maxBytes > 0 && bytes > limits.maxBytes;
+		if (!tooWide && !tooHeavy) {
+			return plan;
+		}
+		for (var i = 0; i < SHRINK_SIDES.length; i += 1) {
+			var scale = Math.min(1, SHRINK_SIDES[i] / Math.max(width, height));
+			var size = {
+				width: Math.max(1, Math.round(width * scale)),
+				height: Math.max(1, Math.round(height * scale))
+			};
+			var last = plan[plan.length - 1];
+			if (!last || last.width !== size.width || last.height !== size.height) {
+				plan.push(size);
+			}
+		}
+		return plan;
+	}
+
+	/**
+	 * Replace the chosen file with a smaller copy drawn from the decoded image. The copy keeps the
+	 * file name, type and proportions, so the crop fractions stay valid. Any failure leaves the
+	 * original in place for the server to judge.
+	 */
+	function shrinkSelection(fileInput, file, image, done) {
+		var plan = shrinkPlan(image.naturalWidth, image.naturalHeight, file.size, LIMITS);
+		if (!plan.length || typeof File !== 'function' || typeof DataTransfer !== 'function') {
+			return;
+		}
+		var canvas = document.createElement('canvas');
+		if (!canvas.getContext || !canvas.toBlob) {
+			return;
+		}
+		function attempt(index) {
+			if (index >= plan.length || !fileInput.files || fileInput.files[0] !== file) {
+				return;
+			}
+			var size = plan[index];
+			try {
+				canvas.width = size.width;
+				canvas.height = size.height;
+				var context = canvas.getContext('2d');
+				if (!context) {
+					return;
+				}
+				context.drawImage(image, 0, 0, size.width, size.height);
+				canvas.toBlob(function (blob) {
+					if (!blob || blob.type !== file.type || blob.size < 1) {
+						return;
+					}
+					if (LIMITS.maxBytes > 0 && blob.size > LIMITS.maxBytes) {
+						attempt(index + 1);
+						return;
+					}
+					if (!fileInput.files || fileInput.files[0] !== file) {
+						return;
+					}
+					try {
+						var transfer = new DataTransfer();
+						transfer.items.add(new File([blob], file.name, { type: file.type, lastModified: file.lastModified }));
+						fileInput.files = transfer.files;
+					} catch (e) {
+						return;
+					}
+					if (fileInput.files && fileInput.files[0] && fileInput.files[0] !== file) {
+						done(size);
+					}
+				}, file.type, 0.9);
+			} catch (e) {
+				// A canvas that cannot be drawn or read leaves the original file in place.
+			}
+		}
+		attempt(0);
+	}
+
 	function clamp(value, min, max) {
 		return Math.min(max, Math.max(min, value));
 	}
@@ -148,7 +238,7 @@
 			renderGeometry();
 		}
 
-		function buildUi(url) {
+		function buildUi(url, file) {
 			while (mount.firstChild) {
 				mount.removeChild(mount.firstChild);
 			}
@@ -248,6 +338,16 @@
 				}
 				mount.hidden = false;
 				renderGeometry();
+				shrinkSelection(fileInput, file, sourceImg, function (size) {
+					if (!LABELS.resizedNotice || !sourceImg) {
+						return;
+					}
+					var note = document.createElement('p');
+					note.className = 'description zmai-crop-resized';
+					note.setAttribute('role', 'status');
+					note.textContent = String(LABELS.resizedNotice).replace('%1$s', size.width).replace('%2$s', size.height);
+					mount.appendChild(note);
+				});
 			});
 
 			sourceImg.addEventListener('error', function () {
@@ -328,7 +428,7 @@
 				return;
 			}
 			state.objectUrl = URL.createObjectURL(file);
-			buildUi(state.objectUrl);
+			buildUi(state.objectUrl, file);
 		});
 
 		window.addEventListener('pagehide', revokeObjectUrl);
@@ -340,4 +440,8 @@
 			initPicker(inputs[i]);
 		}
 	});
+
+	if (typeof module !== 'undefined' && module.exports) {
+		module.exports = { shrinkPlan: shrinkPlan };
+	}
 })();

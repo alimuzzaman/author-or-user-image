@@ -4,7 +4,7 @@ Tags: local avatar, profile picture, gravatar alternative
 Requires at least: 6.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 3.5.0
+Stable tag: 3.6.0
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -27,6 +27,7 @@ Features include:
 * Administrator controls to manage or block individual users on Edit User and `Users > Avatar Management`, plus read-only lifecycle lock diagnostics under Settings.
 * A WordPress REST API (`author-or-user-image/v1`) for authenticated avatar, role-default, block-list, bulk, and settings management.
 * An importer for avatars from Simple Local Avatars, One User Avatar, WP User Avatar, WP User Avatars, and User Profile Picture / Metronet, available in admin and via WP-CLI (`wp zmai import`).
+* Large photos are shrunk in the browser before upload, so a phone photo over the size limits still works.
 * WP-CLI commands to set a user's avatar from a file on the server, remove it, or list the users who have one (`wp zmai avatar`).
 * Personal-data export and erasure integration.
 * Upgrade migration for images and blocked-user settings created by older versions.
@@ -180,6 +181,10 @@ The importer does not migrate source settings or ratings, sync avatars across a 
 
 == Upgrade Notice ==
 
+= 3.6.0 =
+
+Photos larger than the upload limits are now shrunk in the browser before upload, so a large phone photo no longer fails with a size error.
+
 = 3.5.0 =
 
 Adds `wp zmai avatar set`, `remove` and `list`, so avatars can be managed from the command line.
@@ -213,6 +218,12 @@ Fixes privacy erasure and avatar cleanup during user deletion. Release metadata 
 Major security and standards rewrite. Existing settings and legacy JPG avatars are migrated automatically and remain available as fallbacks.
 
 == Changelog ==
+
+= 3.6.0 =
+
+* A photo wider or taller than 4096 pixels, or heavier than the upload limit, used to be refused after the upload finished. The crop picker now replaces it with a smaller copy before the upload starts. The copy is at most 2048 pixels on its longer side and keeps the file type and proportions. A line under the picker gives the new size.
+* The copy is made in the browser. The photo is not sent to any other service.
+* Nothing changes for photos within the limits, or in browsers with JavaScript turned off. The server checks every upload as before.
 
 = 3.5.0 =
 

@@ -154,13 +154,7 @@ final class Admin {
 			wp_localize_script(
 				'zmai-crop-picker',
 				'zmaiCropPicker',
-				array(
-					'heading'      => __( 'Adjust square crop', 'author-or-user-image' ),
-					'instructions' => __( 'Click, drag, or use arrow keys to choose the focal point.', 'author-or-user-image' ),
-					'zoomLabel'    => __( 'Zoom', 'author-or-user-image' ),
-					'resetLabel'   => __( 'Reset to center', 'author-or-user-image' ),
-					'previewLabel' => __( 'Square preview', 'author-or-user-image' ),
-				)
+				Front_End::crop_picker_settings()
 			);
 		}
 	}

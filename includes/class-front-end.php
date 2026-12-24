@@ -44,6 +44,28 @@ final class Front_End {
 	}
 
 	/**
+	 * Labels and upload limits for the crop picker script.
+	 *
+	 * The limits let the script replace a photo the server would refuse with a smaller copy
+	 * before it is sent. The server checks every upload again.
+	 *
+	 * @return array<string,string|int>
+	 */
+	public static function crop_picker_settings() {
+		return array(
+			'heading'       => __( 'Adjust square crop', 'author-or-user-image' ),
+			'instructions'  => __( 'Click, drag, or use arrow keys to choose the focal point.', 'author-or-user-image' ),
+			'zoomLabel'     => __( 'Zoom', 'author-or-user-image' ),
+			'resetLabel'    => __( 'Reset to center', 'author-or-user-image' ),
+			'previewLabel'  => __( 'Square preview', 'author-or-user-image' ),
+			/* translators: 1: width in pixels, 2: height in pixels. */
+			'resizedNotice' => __( 'This photo is larger than the site accepts. A smaller copy (%1$s × %2$s pixels) will be uploaded instead.', 'author-or-user-image' ),
+			'maxDimension'  => Image_Processor::MAX_DIMENSION,
+			'maxBytes'      => min( (int) wp_max_upload_size(), Image_Processor::MAX_FILE_SIZE ),
+		);
+	}
+
+	/**
 	 * Register metadata, the editor placeholder and shared stylesheet.
 	 *
 	 * @return void
@@ -54,13 +76,7 @@ final class Front_End {
 		wp_localize_script(
 			'zmai-crop-picker',
 			'zmaiCropPicker',
-			array(
-				'heading'      => __( 'Adjust square crop', 'author-or-user-image' ),
-				'instructions' => __( 'Click, drag, or use arrow keys to choose the focal point.', 'author-or-user-image' ),
-				'zoomLabel'    => __( 'Zoom', 'author-or-user-image' ),
-				'resetLabel'   => __( 'Reset to center', 'author-or-user-image' ),
-				'previewLabel' => __( 'Square preview', 'author-or-user-image' ),
-			)
+			self::crop_picker_settings()
 		);
 		wp_register_script( 'zmai-avatar-upload-editor', ZMAI_URL . 'assets/js/avatar-upload-editor.js', array( 'wp-blocks', 'wp-element', 'wp-block-editor', 'wp-components', 'wp-i18n', 'wp-server-side-render' ), ZMAI_VERSION, true );
 		wp_set_script_translations( 'zmai-avatar-upload-editor', 'author-or-user-image' );

@@ -1,6 +1,6 @@
 # Release checklist
 
-The release is `3.5.0`. The tag, PHP plugin header, `ZMAI_VERSION`, and readme
+The release is `3.6.0`. The tag, PHP plugin header, `ZMAI_VERSION`, and readme
 Stable tag must all match. The minimums remain WordPress 6.6 and PHP 7.4. The
 readme declares WordPress 7.2 as its tested series; runtime fixtures use 7.2.
 
@@ -13,9 +13,9 @@ mismatches, missing production files, unexpected distributable paths, and any
 
 ```sh
 PLUGIN_DIR=/absolute/path/to/author-or-user-image
-PACKAGE_ZIP=/absolute/path/outside/worktree/author-or-user-image-3.5.0.zip
+PACKAGE_ZIP=/absolute/path/outside/worktree/author-or-user-image-3.6.0.zip
 python3 "$PLUGIN_DIR/tools/check-release.py" \
-  --tag 3.5.0 \
+  --tag 3.6.0 \
   --zip-output "$PACKAGE_ZIP"
 ```
 
@@ -89,7 +89,7 @@ PHP_BIN=/absolute/path/to/php-7.4
 WP_CLI_PHAR=/absolute/path/to/wp-cli.phar
 WP_ROOT=/absolute/path/to/disposable/wordpress-6.6-php74
 PLUGIN_DIR=/absolute/path/to/author-or-user-image
-PACKAGE_ZIP=/absolute/path/outside/worktree/author-or-user-image-3.5.0.zip
+PACKAGE_ZIP=/absolute/path/outside/worktree/author-or-user-image-3.6.0.zip
 
 "$PHP_BIN" "$WP_CLI_PHAR" core version --path="$WP_ROOT"
 mkdir -p "$WP_ROOT/wp-content/plugins/author-or-user-image"
@@ -153,7 +153,10 @@ same routes refuse the avatar without any wp-admin visit. For 3.5.0 it covers
 `wp zmai avatar set`, which reads a file path given by the server operator: run
 `tests/release-350.php` and confirm that the source file is only read, that
 stream wrappers and symbolic links are refused, and that the stored copy is
-private.
+private. For 3.6.0 it covers the copy the crop picker makes in the browser:
+run `node tests/crop-picker-shrink.test.js` and `tests/e2e/shrink.spec.js`,
+and confirm that the server still refuses an oversized upload sent without
+JavaScript.
 
 Exclude pages with personalized upload forms from page caches and allow
 authenticated POSTs to `wp-admin/admin-post.php`.
@@ -161,7 +164,7 @@ authenticated POSTs to `wp-admin/admin-post.php`.
 ## Publish
 
 A human reviews the package digest and recorded results, then separately
-authorizes publishing. Pushing the bare `3.5.0` tag starts the existing deploy
+authorizes publishing. Pushing the bare `3.6.0` tag starts the existing deploy
 workflow. The checker does not create or push tags, and it does not publish by
 itself.
 
