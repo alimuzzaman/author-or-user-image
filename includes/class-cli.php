@@ -70,6 +70,9 @@ final class CLI {
 		\WP_CLI::add_command( 'zmai locks unlock', array( self::$instance, 'locks_unlock' ) );
 		\WP_CLI::add_command( 'zmai regenerate', array( self::$instance, 'regenerate' ) );
 		\WP_CLI::add_command( 'zmai upgrade', array( self::$instance, 'upgrade' ) );
+		\WP_CLI::add_command( 'zmai avatar set', array( self::$instance, 'avatar_set' ) );
+		\WP_CLI::add_command( 'zmai avatar remove', array( self::$instance, 'avatar_remove' ) );
+		\WP_CLI::add_command( 'zmai avatar list', array( self::$instance, 'avatar_list' ) );
 	}
 
 	/**
@@ -696,6 +699,206 @@ final class CLI {
 			return;
 		}
 		\WP_CLI::success( $dry_run ? 'Dry run completed.' : 'Avatar regeneration completed.' );
+	}
+
+	/**
+	 * Set a user's avatar from an image file on this server.
+	 *
+	 * The file is only read. A copy is checked, stripped of metadata, cropped to the centred
+	 * square and stored as a private attachment, the same as an upload from the profile screen.
+	 * It replaces any avatar the user already has. Accounts with uploads disabled are refused.
+	 *
+	 * ## OPTIONS
+	 *
+	 * <user>
+	 * : User ID, login or email address.
+	 *
+	 * <file>
+	 * : Path to a JPEG, PNG or static WebP image, up to 8 MB and 4096 by 4096 pixels.
+	 *
+	 * [--format=<format>]
+	 * : Output format (table, json). Default: table.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp zmai avatar set maya /srv/photos/maya.jpg
+	 *
+	 * @param array $args       Positional arguments.
+	 * @param array $assoc_args Associative options.
+	 * @return void
+	 */
+	public function avatar_set( $args, $assoc_args ) {
+		$format = $this->avatar_format( $assoc_args, array( 'table', 'json' ) );
+		$user   = $this->avatar_user( $args[0] ?? '' );
+		$file   = isset( $args[1] ) && is_string( $args[1] ) ? $args[1] : '';
+		if ( '' === $file ) {
+			\WP_CLI::error( 'Provide the path of an image file.' );
+		}
+		$result = $this->store->save_local_file( $file, $user->ID );
+		if ( is_wp_error( $result ) ) {
+			\WP_CLI::error( $result->get_error_message() );
+		}
+		Image_Store::reset_request_cache();
+		$this->avatar_report( $format, $this->avatar_row( $user ) );
+		\WP_CLI::success( sprintf( 'Avatar set for %s.', $user->user_login ) );
+	}
+
+	/**
+	 * Remove a user's avatar and its files.
+	 *
+	 * The user goes back to the role or site default avatar, or to Gravatar when neither is set.
+	 *
+	 * ## OPTIONS
+	 *
+	 * <user>
+	 * : User ID, login or email address.
+	 *
+	 * [--yes]
+	 * : Skip the confirmation prompt.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp zmai avatar remove 42 --yes
+	 *
+	 * @param array $args       Positional arguments.
+	 * @param array $assoc_args Associative options.
+	 * @return void
+	 */
+	public function avatar_remove( $args, $assoc_args ) {
+		$user = $this->avatar_user( $args[0] ?? '' );
+		Image_Store::reset_request_cache();
+		if ( ! $this->store->get_user_attachment_id( $user->ID ) && ! $this->store->get_legacy_user_path( $user->ID ) ) {
+			\WP_CLI::success( sprintf( '%s has no avatar to remove.', $user->user_login ) );
+			return;
+		}
+		\WP_CLI::confirm( sprintf( 'Remove the avatar of %s and delete its files?', $user->user_login ), $assoc_args );
+		$result = $this->store->delete_user_avatar( $user->ID );
+		if ( is_wp_error( $result ) ) {
+			\WP_CLI::error( $result->get_error_message() );
+		}
+		\WP_CLI::success( sprintf( 'Avatar removed for %s.', $user->user_login ) );
+	}
+
+	/**
+	 * List the users of this site who have an avatar stored by the plugin.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--format=<format>]
+	 * : Output format (table, json, csv, ids, count). Default: table.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp zmai avatar list --format=count
+	 *
+	 * @param array $args       Positional arguments.
+	 * @param array $assoc_args Associative options.
+	 * @return void
+	 */
+	public function avatar_list( $args, $assoc_args ) {
+		unset( $args );
+		$format  = $this->avatar_format( $assoc_args, array( 'table', 'json', 'csv', 'ids', 'count' ) );
+		$rows    = array();
+		$last_id = 0;
+		do {
+			$ids = $this->avatar_user_ids_batch( $last_id, 200 );
+			if ( is_wp_error( $ids ) ) {
+				\WP_CLI::error( $ids->get_error_message() );
+			}
+			$more = 200 === count( $ids );
+			foreach ( $ids as $id ) {
+				$last_id = (int) $id;
+				$user    = get_userdata( $last_id );
+				if ( ! $user ) {
+					continue;
+				}
+				$row = $this->avatar_row( $user );
+				if ( $row['attachment_id'] ) {
+					$rows[] = $row;
+				}
+			}
+		} while ( $more );
+
+		if ( 'count' === $format ) {
+			\WP_CLI::line( (string) count( $rows ) );
+			return;
+		}
+		if ( 'ids' === $format ) {
+			\WP_CLI::line( implode( ' ', wp_list_pluck( $rows, 'user_id' ) ) );
+			return;
+		}
+		if ( 'json' === $format ) {
+			\WP_CLI::line( (string) wp_json_encode( $rows ) );
+			return;
+		}
+		\WP_CLI\Utils\format_items( $format, $rows, array( 'user_id', 'user_login', 'attachment_id', 'url' ) );
+	}
+
+	/**
+	 * Read and check the --format flag of an avatar command.
+	 *
+	 * @param array             $assoc_args Associative options.
+	 * @param array<int,string> $allowed    Accepted formats.
+	 * @return string
+	 */
+	private function avatar_format( $assoc_args, array $allowed ) {
+		$format = \WP_CLI\Utils\get_flag_value( $assoc_args, 'format', 'table' );
+		if ( ! is_string( $format ) || ! in_array( $format, $allowed, true ) ) {
+			\WP_CLI::error( sprintf( 'Format must be one of: %s.', implode( ', ', $allowed ) ) );
+		}
+		return $format;
+	}
+
+	/**
+	 * Resolve a user of the current site from an ID, login or email address.
+	 *
+	 * @param mixed $value Positional argument.
+	 * @return \WP_User
+	 */
+	private function avatar_user( $value ) {
+		$value = is_scalar( $value ) ? trim( (string) $value ) : '';
+		$user  = false;
+		if ( 1 === preg_match( '/^[1-9][0-9]*$/D', $value ) ) {
+			$user = get_user_by( 'id', (int) $value );
+		} elseif ( '' !== $value ) {
+			$user = is_email( $value ) ? get_user_by( 'email', $value ) : false;
+			$user = $user ? $user : get_user_by( 'login', $value );
+		}
+		if ( ! $user || ( is_multisite() && ! is_user_member_of_blog( $user->ID ) ) ) {
+			\WP_CLI::error( 'No user of this site matches that ID, login or email address.' );
+		}
+		return $user;
+	}
+
+	/**
+	 * Describe the stored avatar of one user.
+	 *
+	 * @param \WP_User $user User.
+	 * @return array{user_id:int,user_login:string,attachment_id:int,url:string}
+	 */
+	private function avatar_row( $user ) {
+		$id = (int) $this->store->get_user_attachment_id( $user->ID );
+		return array(
+			'user_id'       => (int) $user->ID,
+			'user_login'    => (string) $user->user_login,
+			'attachment_id' => $id,
+			'url'           => $id ? (string) $this->store->get_url( $user->ID, $this->store->get_size(), false ) : '',
+		);
+	}
+
+	/**
+	 * Print one avatar row in the requested format.
+	 *
+	 * @param string $format Output format.
+	 * @param array  $row    Row from avatar_row().
+	 * @return void
+	 */
+	private function avatar_report( $format, array $row ) {
+		if ( 'json' === $format ) {
+			\WP_CLI::line( (string) wp_json_encode( $row ) );
+			return;
+		}
+		\WP_CLI\Utils\format_items( 'table', array( $row ), array_keys( $row ) );
 	}
 
 	/**

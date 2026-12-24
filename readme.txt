@@ -4,7 +4,7 @@ Tags: local avatar, profile picture, gravatar alternative
 Requires at least: 6.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 3.4.0
+Stable tag: 3.5.0
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -27,6 +27,7 @@ Features include:
 * Administrator controls to manage or block individual users on Edit User and `Users > Avatar Management`, plus read-only lifecycle lock diagnostics under Settings.
 * A WordPress REST API (`author-or-user-image/v1`) for authenticated avatar, role-default, block-list, bulk, and settings management.
 * An importer for avatars from Simple Local Avatars, One User Avatar, WP User Avatar, WP User Avatars, and User Profile Picture / Metronet, available in admin and via WP-CLI (`wp zmai import`).
+* WP-CLI commands to set a user's avatar from a file on the server, remove it, or list the users who have one (`wp zmai avatar`).
 * Personal-data export and erasure integration.
 * Upgrade migration for images and blocked-user settings created by older versions.
 
@@ -179,6 +180,10 @@ The importer does not migrate source settings or ratings, sync avatars across a 
 
 == Upgrade Notice ==
 
+= 3.5.0 =
+
+Adds `wp zmai avatar set`, `remove` and `list`, so avatars can be managed from the command line.
+
 = 3.4.0 =
 
 Finishes data upgrades in the background, so avatars from before 3.3.1 become private without waiting for an administrator to open wp-admin. Adds Site Health checks, `wp zmai upgrade` and a Settings link on the Plugins screen.
@@ -208,6 +213,13 @@ Fixes privacy erasure and avatar cleanup during user deletion. Release metadata 
 Major security and standards rewrite. Existing settings and legacy JPG avatars are migrated automatically and remain available as fallbacks.
 
 == Changelog ==
+
+= 3.5.0 =
+
+* Added `wp zmai avatar set <user> <file>`. It sets a user's avatar from a JPEG, PNG or static WebP file on the server. The user can be an ID, a login or an email address. The file is only read; the stored copy is checked, stripped of metadata and kept private, the same as an upload from the profile screen.
+* Added `wp zmai avatar remove <user>`. It deletes a user's avatar and its files after a confirmation, or at once with `--yes`.
+* Added `wp zmai avatar list`. It lists the users of the site who have an avatar, as a table, JSON, CSV, user IDs or a count.
+* Accounts with avatar uploads disabled are refused by `wp zmai avatar set`.
 
 = 3.4.0 =
 

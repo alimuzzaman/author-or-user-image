@@ -596,6 +596,131 @@ final class Image_Store {
 	}
 
 	/**
+	 * Set a member's avatar from a local file chosen by the server operator (WP-CLI).
+	 *
+	 * The source is only read: a private copy is validated, stripped of metadata and stored the
+	 * same way as an upload, and it replaces any avatar the user already has. Authorization of
+	 * the operator belongs to the caller.
+	 *
+	 * @param string $path    Readable local image; stream wrappers are rejected.
+	 * @param int    $user_id Current-site member, never the default owner.
+	 * @return int|WP_Error Attachment ID, or a typed validation, busy or storage error.
+	 */
+	public function save_local_file( $path, $user_id ) {
+		if ( ! is_string( $path ) || ! is_numeric( $user_id ) || (int) $user_id < 1 ) {
+			return $this->storage_error();
+		}
+		$user_id = (int) $user_id;
+		return $this->with_owner_lock(
+			$user_id,
+			function () use ( $path, $user_id ) {
+				$subject = $this->local_file_subject( $user_id );
+				if ( is_wp_error( $subject ) ) {
+					return $subject;
+				}
+				$source = Image_Processor::validate_local_image( $path, wp_basename( $path ) );
+				if ( is_wp_error( $source ) ) {
+					return $source;
+				}
+				if ( 'image/jpeg' === $source['type'] && ! function_exists( 'exif_read_data' ) ) {
+					return new WP_Error( 'zmai_jpeg_exif_unavailable', __( 'JPEG processing requires server EXIF support.', 'author-or-user-image' ) );
+				}
+				// phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Copy only validated local bytes with a fixed maximum, even if the source grows.
+				$bytes = file_get_contents( $source['path'], false, null, 0, $source['filesize'] + 1 );
+				if ( ! is_string( $bytes ) || strlen( $bytes ) !== $source['filesize'] ) {
+					return new WP_Error( 'zmai_source_changed', __( 'The source image changed. Please retry.', 'author-or-user-image' ) );
+				}
+				$this->load_media_api();
+				$temporary = wp_tempnam( 'zmai-cli' );
+				if ( ! $temporary ) {
+					return $this->storage_error();
+				}
+				$this->lock->mark_mutation();
+				$copy = null;
+				$id   = null;
+				try {
+					// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- A bounded local byte copy is required for core sideload; no remote filesystem transport.
+					if ( file_put_contents( $temporary, $bytes ) !== strlen( $bytes ) ) {
+						return $this->storage_error();
+					}
+					// The copy is checked again: the source may have changed between the two reads.
+					$copy = Image_Processor::validate_local_image( $temporary, $source['name'] );
+					if ( is_wp_error( $copy ) ) {
+						return $copy;
+					}
+					$copy = Image_Metadata::sanitize(
+						$temporary,
+						$source['name'],
+						array(
+							'owner'  => $user_id,
+							'source' => 'upload',
+						)
+					);
+					if ( is_wp_error( $copy ) ) {
+						return $copy;
+					}
+					$id = $this->stage_media(
+						function () use ( $copy, $temporary, $user_id ) {
+							return media_handle_sideload(
+								array(
+									'name'     => 'zmai-upload-' . wp_generate_uuid4() . '.' . pathinfo( $copy['name'], PATHINFO_EXTENSION ),
+									'tmp_name' => $temporary,
+								),
+								0,
+								null,
+								array(
+									/* translators: %d: numeric WordPress user ID. */
+									'post_title'  => sprintf( __( 'Avatar for user %d', 'author-or-user-image' ), $user_id ),
+									'post_author' => $user_id,
+									'meta_input'  => array( self::ATTACHMENT_OWNER_META => $this->owner_name( $user_id ) ),
+								)
+							);
+						}
+					);
+				} finally {
+					clearstatcache( true, $temporary );
+					if ( is_file( $temporary ) ) {
+						// phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink,WordPress.PHP.NoSilencedErrors.Discouraged -- wp_tempnam created this private local copy; media deletion filters must not retain it.
+						@unlink( $temporary );
+						clearstatcache( true, $temporary );
+					}
+				}
+				if ( is_file( $temporary ) ) {
+					$error = $this->storage_error();
+					return is_int( $id ) && $id > 0 ? $this->rollback_unmapped( $id, $user_id, self::USER_META, '', $error ) : $error;
+				}
+				if ( is_wp_error( $id ) ) {
+					return $id;
+				}
+				$ready = $this->prepare_attachment( $id, $user_id, $copy['type'], $copy );
+				if ( ! is_wp_error( $ready ) ) {
+					$ready = $this->local_file_subject( $user_id );
+				}
+				if ( ! is_wp_error( $ready ) ) {
+					$ready = $this->replace_attachment( $id, $user_id );
+				}
+				return is_wp_error( $ready ) ? $this->rollback_unmapped( $id, $user_id, self::USER_META, '', $ready ) : $id;
+			}
+		);
+	}
+
+	/**
+	 * Whether an operator may set this account's avatar right now. Caller owns the mutex.
+	 *
+	 * @param int $user_id Subject user ID.
+	 * @return true|WP_Error
+	 */
+	private function local_file_subject( $user_id ) {
+		if ( ! $this->user_exists_fresh( $user_id ) || ! $this->user_is_member_fresh( $user_id ) ) {
+			return new WP_Error( 'zmai_invalid_user', __( 'The selected user account does not exist.', 'author-or-user-image' ) );
+		}
+		if ( $this->is_blocked_fresh( $user_id ) ) {
+			return new WP_Error( 'zmai_blocked', __( 'Local avatar uploads are disabled for this account.', 'author-or-user-image' ) );
+		}
+		return true;
+	}
+
+	/**
 	 * Fresh import suppression. A valid migrated fallback retries old-media cleanup.
 	 *
 	 * @param int  $user_id Import subject.

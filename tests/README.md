@@ -84,6 +84,9 @@ wp --path=/absolute/disposable/wordpress --require=/absolute/plugin/tests/candid
 wp --path=/absolute/disposable/wordpress --require=/absolute/plugin/tests/candidate-bootstrap.php eval-file /absolute/plugin/tests/release-340.php
 ```
 
+`release-350.php` covers setting an avatar from a local file and the
+`wp zmai avatar set`, `remove` and `list` commands.
+
 `release-340.php` covers the background data upgrade and its retry limit,
 `wp zmai upgrade`, the Site Health tests and info section, and the Plugins
 screen link.
