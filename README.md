@@ -91,7 +91,7 @@ Shows an avatar. `user` is a user ID or login and defaults to the author of the 
 - Release validation and packaging: see [docs/release-checklist.md](docs/release-checklist.md) and run:
   ```sh
   python3 tests/test-release-check.py
-  python3 tools/check-release.py --tag 3.7.5 --zip-output /tmp/author-or-user-image.zip
+  python3 tools/check-release.py --tag 3.7.6 --zip-output /tmp/author-or-user-image.zip
   ```
 - Disposable local WordPress test suites (PHP unit/integration, HTTP multipart, concurrency, REST, CLI, and Playwright E2E): see [tests/README.md](tests/README.md) and [tests/e2e/README.md](tests/e2e/README.md).
 - Lifecycle recovery documentation: [docs/lifecycle-recovery.md](docs/lifecycle-recovery.md).

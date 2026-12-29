@@ -4,7 +4,7 @@ Tags: local avatar, profile picture, gravatar alternative
 Requires at least: 6.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 3.7.5
+Stable tag: 3.7.6
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -25,7 +25,7 @@ Features include:
 * Optional local-only mode that never calls Gravatar, serving role/site defaults, a bundled neutral silhouette SVG, or local initials avatars derived from public display names.
 * Plugin-owned avatar attachments hidden from the Media Library by default (customizable with `zmai_show_avatars_in_media_library`).
 * Core Users list (`users.php`) Local Avatar status column, administrator filter views (`Has local avatar`, `Avatar blocked`), and bulk actions to remove avatars or block and allow uploads.
-* Administrator controls to manage or block individual users on Edit User and `Users > Avatar Management`, plus read-only lifecycle lock diagnostics under Settings.
+* Administrator controls to manage or block individual users on Edit User and `Users > Avatar Management`, with a search box to find a user by login, email address or name, plus read-only lifecycle lock diagnostics under Settings.
 * A WordPress REST API (`author-or-user-image/v1`) for authenticated avatar, role-default, block-list, bulk, and settings management.
 * An importer for avatars from Simple Local Avatars, One User Avatar, WP User Avatar, WP User Avatars, and User Profile Picture / Metronet, available in admin and via WP-CLI (`wp zmai import`).
 * Large photos are shrunk in the browser before upload, so a phone photo over the size limits still works.
@@ -221,6 +221,10 @@ Gravatar's privacy policy: https://automattic.com/privacy/
 
 == Upgrade Notice ==
 
+= 3.7.6 =
+
+Adds a search box to the user tables under Users > Avatar Management.
+
 = 3.7.5 =
 
 Adds `wp zmai avatar verify`, which checks that every stored avatar still has its image file and its square copies, and can rebuild the copies.
@@ -294,6 +298,13 @@ Fixes privacy erasure and avatar cleanup during user deletion. Release metadata 
 Major security and standards rewrite. Existing settings and legacy JPG avatars are migrated automatically and remain available as fallbacks.
 
 == Changelog ==
+
+= 3.7.6 =
+
+* Added a search box to the **User images** and **Blocked users** tables under **Users > Avatar Management**. It matches part of a login, email address or display name.
+* The page links of a table keep the search, and a **Show all** link drops it.
+* A search only narrows the table. It never lists a user who has no avatar on the **User images** tab or who is not blocked on the **Blocked users** tab.
+* The search box shows the text as it was typed, including a percent sign followed by two letters or digits such as `50%ab`, and cuts long text at a whole character.
 
 = 3.7.5 =
 

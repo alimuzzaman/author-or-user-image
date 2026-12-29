@@ -990,14 +990,19 @@ final class Admin {
 	 * @return void
 	 */
 	private function render_user_table( $tab ) {
-		$paged = isset( $_GET['paged'] ) ? max( 1, absint( $_GET['paged'] ) ) : 1; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only pagination value.
-		$args  = array(
+		$paged  = isset( $_GET['paged'] ) ? max( 1, absint( $_GET['paged'] ) ) : 1; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only pagination value.
+		$search = $this->user_search_term();
+		$args   = array(
 			'number'      => 50,
 			'offset'      => ( $paged - 1 ) * 50,
 			'orderby'     => 'display_name',
 			'order'       => 'ASC',
 			'count_total' => true,
 		);
+		if ( '' !== $search ) {
+			$args['search']         = '*' . $search . '*';
+			$args['search_columns'] = array( 'user_login', 'user_email', 'display_name' );
+		}
 		if ( 'blocked' === $tab ) {
 			$args['meta_key']   = Image_Store::user_meta_key( Image_Store::BLOCKED_META ); // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- Required for an admin-only filtered list.
 			$args['meta_value'] = 1; // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- Required for an admin-only filtered list.
@@ -1022,6 +1027,24 @@ final class Admin {
 		$query = new \WP_User_Query( $args );
 		$users = $query->get_results();
 		?>
+		<form method="get" action="<?php echo esc_url( admin_url( 'users.php' ) ); ?>" class="zmai-user-search">
+			<input type="hidden" name="page" value="author-or-user-image-manage">
+			<input type="hidden" name="tab" value="<?php echo esc_attr( $tab ); ?>">
+			<p class="search-box">
+				<label class="screen-reader-text" for="zmai-user-search-input"><?php esc_html_e( 'Search users', 'author-or-user-image' ); ?></label>
+				<input type="search" id="zmai-user-search-input" name="s" value="<?php echo esc_attr( $search ); ?>" maxlength="100">
+				<?php submit_button( __( 'Search users', 'author-or-user-image' ), '', '', false, array( 'id' => 'zmai-user-search-submit' ) ); ?>
+			</p>
+		</form>
+		<?php if ( '' !== $search ) : ?>
+			<p class="zmai-search-summary">
+				<?php
+				/* translators: %s: the text that was searched for. */
+				echo esc_html( sprintf( __( 'Search results for: %s', 'author-or-user-image' ), $search ) );
+				?>
+				<a href="<?php echo esc_url( admin_url( 'users.php?page=author-or-user-image-manage&tab=' . $tab ) ); ?>"><?php esc_html_e( 'Show all', 'author-or-user-image' ); ?></a>
+			</p>
+		<?php endif; ?>
 		<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
 			<input type="hidden" name="action" value="zmai_manage_users">
 			<input type="hidden" name="return_tab" value="<?php echo esc_attr( $tab ); ?>">
@@ -1040,7 +1063,7 @@ final class Admin {
 					</select>
 					<?php submit_button( __( 'Apply', 'author-or-user-image' ), 'secondary', 'submit', false ); ?>
 				</div>
-				<?php $this->render_pagination( $query->get_total(), $paged, $tab ); ?>
+				<?php $this->render_pagination( $query->get_total(), $paged, $tab, $search ); ?>
 			</div>
 			<table class="wp-list-table widefat fixed striped table-view-list users">
 				<thead><tr><td class="manage-column column-cb check-column"><input id="cb-select-all-1" type="checkbox"><label for="cb-select-all-1"><span class="screen-reader-text"><?php esc_html_e( 'Select all', 'author-or-user-image' ); ?></span></label></td><th scope="col"><?php esc_html_e( 'User', 'author-or-user-image' ); ?></th><th scope="col"><?php esc_html_e( 'Email', 'author-or-user-image' ); ?></th><th scope="col"><?php esc_html_e( 'Avatar', 'author-or-user-image' ); ?></th></tr></thead>
@@ -1056,7 +1079,11 @@ final class Admin {
 						</tr>
 					<?php endforeach; ?>
 				<?php else : ?>
-					<tr><td colspan="4"><?php echo 'blocked' === $tab ? esc_html__( 'No users are blocked.', 'author-or-user-image' ) : esc_html__( 'No user images were found.', 'author-or-user-image' ); ?></td></tr>
+					<?php if ( '' !== $search ) : ?>
+						<tr><td colspan="4"><?php esc_html_e( 'No users match your search.', 'author-or-user-image' ); ?></td></tr>
+					<?php else : ?>
+						<tr><td colspan="4"><?php echo 'blocked' === $tab ? esc_html__( 'No users are blocked.', 'author-or-user-image' ) : esc_html__( 'No user images were found.', 'author-or-user-image' ); ?></td></tr>
+					<?php endif; ?>
 				<?php endif; ?>
 				</tbody>
 			</table>
@@ -1065,27 +1092,51 @@ final class Admin {
 	}
 
 	/**
+	 * Read the search text for the user tables from the address.
+	 *
+	 * The text is matched against the login, email address and display name. An asterisk at
+	 * either end is a wildcard to WP_User_Query, so those are taken out and the text is always
+	 * matched anywhere; an asterisk inside the text is matched as typed.
+	 *
+	 * @return string Search text, at most 100 characters, or '' when there is none.
+	 */
+	private function user_search_term() {
+		// sanitize_text_field() would drop a percent sign with two hex digits after it, and with
+		// it part of what was typed, so the text is cleaned by hand; it is escaped on output.
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Read-only search text, cleaned on the next lines; state changes require a separate nonce-verified POST.
+		$raw = isset( $_GET['s'] ) && is_string( $_GET['s'] ) ? wp_unslash( $_GET['s'] ) : '';
+		$raw = wp_strip_all_tags( wp_check_invalid_utf8( $raw ) );
+		// An asterisk at either end would be read as a wildcard by the user search; inside the
+		// text it is an ordinary character.
+		$raw = trim( (string) preg_replace( '/[\s\x00-\x1F\x7F]+/', ' ', $raw ), '* ' );
+		// Cut by characters, not bytes, also where the mbstring extension is missing.
+		return 1 === preg_match( '/^.{0,100}/us', $raw, $cut ) ? $cut[0] : substr( $raw, 0, 100 );
+	}
+
+	/**
 	 * Render table pagination.
 	 *
-	 * @param int    $total Total matching users.
-	 * @param int    $paged Current page.
-	 * @param string $tab   Current tab.
+	 * @param int    $total  Total matching users.
+	 * @param int    $paged  Current page.
+	 * @param string $tab    Current tab.
+	 * @param string $search Search text that the page links keep.
 	 * @return void
 	 */
-	private function render_pagination( $total, $paged, $tab ) {
+	private function render_pagination( $total, $paged, $tab, $search = '' ) {
 		$total_pages = (int) ceil( $total / 50 );
 		if ( $total_pages < 2 ) {
 			return;
 		}
 
-		$base = add_query_arg(
-			array(
-				'page'  => 'author-or-user-image-manage',
-				'tab'   => $tab,
-				'paged' => '%#%',
-			),
-			admin_url( 'users.php' )
+		$query_args = array(
+			'page' => 'author-or-user-image-manage',
+			'tab'  => $tab,
 		);
+		if ( '' !== $search ) {
+			$query_args['s'] = rawurlencode( $search );
+		}
+		$query_args['paged'] = '%#%';
+		$base                = add_query_arg( $query_args, admin_url( 'users.php' ) );
 		echo '<div class="tablenav-pages">';
 		echo wp_kses_post(
 			paginate_links(
