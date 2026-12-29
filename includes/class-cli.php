@@ -78,6 +78,7 @@ final class CLI {
 		\WP_CLI::add_command( 'zmai avatar blocked', array( self::$instance, 'avatar_blocked' ) );
 		\WP_CLI::add_command( 'zmai settings list', array( self::$instance, 'settings_list' ) );
 		\WP_CLI::add_command( 'zmai settings set', array( self::$instance, 'settings_set' ) );
+		\WP_CLI::add_command( 'zmai status', array( self::$instance, 'status' ) );
 		\WP_CLI::add_command( 'zmai gravatar import', array( self::$instance, 'gravatar_import' ) );
 	}
 
@@ -810,27 +811,8 @@ final class CLI {
 	 */
 	public function avatar_list( $args, $assoc_args ) {
 		unset( $args );
-		$format  = $this->avatar_format( $assoc_args, array( 'table', 'json', 'csv', 'ids', 'count' ) );
-		$rows    = array();
-		$last_id = 0;
-		do {
-			$ids = $this->avatar_user_ids_batch( $last_id, 200 );
-			if ( is_wp_error( $ids ) ) {
-				\WP_CLI::error( $ids->get_error_message() );
-			}
-			$more = 200 === count( $ids );
-			foreach ( $ids as $id ) {
-				$last_id = (int) $id;
-				$user    = get_userdata( $last_id );
-				if ( ! $user ) {
-					continue;
-				}
-				$row = $this->avatar_row( $user );
-				if ( $row['attachment_id'] ) {
-					$rows[] = $row;
-				}
-			}
-		} while ( $more );
+		$format = $this->avatar_format( $assoc_args, array( 'table', 'json', 'csv', 'ids', 'count' ) );
+		$rows   = $this->avatar_rows();
 
 		if ( 'count' === $format ) {
 			\WP_CLI::line( (string) count( $rows ) );
@@ -957,31 +939,7 @@ final class CLI {
 	public function avatar_blocked( $args, $assoc_args ) {
 		unset( $args );
 		$format = $this->avatar_format( $assoc_args, array( 'table', 'json', 'csv', 'ids', 'count' ) );
-		$rows   = array();
-		$paged  = 1;
-		do {
-			$users = get_users(
-				array(
-					'blog_id'     => get_current_blog_id(),
-					'meta_key'    => Image_Store::user_meta_key( Image_Store::BLOCKED_META ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- Operator-run listing, paged.
-					'meta_value'  => '1', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- Operator-run listing, paged.
-					'orderby'     => 'ID',
-					'order'       => 'ASC',
-					'number'      => 200,
-					'paged'       => $paged,
-					'count_total' => false,
-					'fields'      => array( 'ID', 'user_login' ),
-				)
-			);
-			foreach ( $users as $user ) {
-				$rows[] = array(
-					'user_id'    => (int) $user->ID,
-					'user_login' => (string) $user->user_login,
-				);
-			}
-			++$paged;
-			$more = 200 === count( $users );
-		} while ( $more );
+		$rows   = $this->blocked_rows();
 
 		if ( 'count' === $format ) {
 			\WP_CLI::line( (string) count( $rows ) );
@@ -1158,6 +1116,68 @@ final class CLI {
 			'local_only_mode'          => ( new Local_Fallback( $this->store ) )->get_mode(),
 			'delete_data_on_uninstall' => get_option( Image_Store::DELETE_DATA_OPTION, false ) ? 'yes' : 'no',
 		);
+	}
+
+	/**
+	 * Show a summary of the plugin on this site.
+	 *
+	 * Versions, whether the data upgrade has finished, how many users have an avatar or are
+	 * blocked, the defaults, the main settings, the image formats this server can process, and
+	 * avatar locks left by a stopped operation. Reads only; contains no personal data.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--format=<format>]
+	 * : Output format (table, json). Default: table.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp zmai status
+	 *     wp zmai status --format=json
+	 *
+	 * @param array $args       Positional arguments.
+	 * @param array $assoc_args Associative options.
+	 * @return void
+	 */
+	public function status( $args, $assoc_args ) {
+		unset( $args );
+		$format = $this->avatar_format( $assoc_args, array( 'table', 'json' ) );
+		Image_Store::reset_request_cache();
+		$this->store->clear_option_cache( Image_Store::VERSION_OPTION );
+		$settings = $this->settings_values();
+		$data     = (string) get_option( Image_Store::VERSION_OPTION, '0' );
+		$public   = $this->store->count_public_owned_attachments();
+		$locks    = $this->store->get_lock()->inspect_locks();
+		$formats  = array_keys( array_filter( ( new Site_Health( $this->store, $this->migration ) )->supported_formats() ) );
+		$report   = array(
+			'plugin_version'     => ZMAI_VERSION,
+			'data_version'       => $data,
+			'upgrade_complete'   => version_compare( $data, ZMAI_VERSION, '>=' ) ? 'yes' : 'no',
+			'users_with_avatar'  => count( $this->avatar_rows() ),
+			'blocked_users'      => count( $this->blocked_rows() ),
+			'site_default'       => $this->store->get_default_attachment_id() ? 'yes' : 'no',
+			'role_defaults'      => count( array_filter( (array) $this->store->get_role_defaults() ) ),
+			'avatar_size'        => (int) $settings['avatar_size'],
+			'upload_policy'      => $settings['upload_policy'],
+			'upload_roles'       => $settings['upload_roles'],
+			'local_only_mode'    => $settings['local_only_mode'],
+			'image_formats'      => implode( ',', $formats ),
+			'public_attachments' => is_wp_error( $public ) ? 'unknown' : (int) $public,
+			'locks'              => is_wp_error( $locks ) ? 'unknown' : count( $locks ),
+			'interrupted_lock'   => $this->migration->has_release_failure() ? 'yes' : 'no',
+		);
+		if ( 'json' === $format ) {
+			\WP_CLI::line( (string) wp_json_encode( $report ) );
+			return;
+		}
+		$rows = array();
+		foreach ( $report as $name => $value ) {
+			$rows[] = array(
+				'name'  => $name,
+				'value' => (string) $value,
+			);
+		}
+		\WP_CLI\Utils\format_items( 'table', $rows, array( 'name', 'value' ) );
 	}
 
 	/**
@@ -1421,6 +1441,69 @@ final class CLI {
 			return;
 		}
 		\WP_CLI\Utils\format_items( 'table', array( $row ), array_keys( $row ) );
+	}
+
+	/**
+	 * Every user of this site who has a stored avatar, in user ID order.
+	 *
+	 * @return array<int,array{user_id:int,user_login:string,attachment_id:int,url:string}>
+	 */
+	private function avatar_rows() {
+		$rows    = array();
+		$last_id = 0;
+		do {
+			$ids = $this->avatar_user_ids_batch( $last_id, 200 );
+			if ( is_wp_error( $ids ) ) {
+				\WP_CLI::error( $ids->get_error_message() );
+			}
+			$more = 200 === count( $ids );
+			foreach ( $ids as $id ) {
+				$last_id = (int) $id;
+				$user    = get_userdata( $last_id );
+				if ( ! $user ) {
+					continue;
+				}
+				$row = $this->avatar_row( $user );
+				if ( $row['attachment_id'] ) {
+					$rows[] = $row;
+				}
+			}
+		} while ( $more );
+		return $rows;
+	}
+
+	/**
+	 * Every user of this site who has avatar uploads disabled, in user ID order.
+	 *
+	 * @return array<int,array{user_id:int,user_login:string}>
+	 */
+	private function blocked_rows() {
+		$rows  = array();
+		$paged = 1;
+		do {
+			$users = get_users(
+				array(
+					'blog_id'     => get_current_blog_id(),
+					'meta_key'    => Image_Store::user_meta_key( Image_Store::BLOCKED_META ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- Operator-run listing, paged.
+					'meta_value'  => '1', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- Operator-run listing, paged.
+					'orderby'     => 'ID',
+					'order'       => 'ASC',
+					'number'      => 200,
+					'paged'       => $paged,
+					'count_total' => false,
+					'fields'      => array( 'ID', 'user_login' ),
+				)
+			);
+			foreach ( $users as $user ) {
+				$rows[] = array(
+					'user_id'    => (int) $user->ID,
+					'user_login' => (string) $user->user_login,
+				);
+			}
+			++$paged;
+			$more = 200 === count( $users );
+		} while ( $more );
+		return $rows;
 	}
 
 	/**

@@ -85,6 +85,9 @@ wp --path=/absolute/disposable/wordpress --require=/absolute/plugin/tests/candid
 wp --path=/absolute/disposable/wordpress --require=/absolute/plugin/tests/candidate-bootstrap.php eval-file /absolute/plugin/tests/release-340.php
 ```
 
+`release-372.php` covers `wp zmai status` and the local-only field on the Site
+Health Info screen.
+
 `release-371.php` covers `wp zmai settings list` and `wp zmai settings set`.
 
 `release-370.php` covers the `[author_or_user_image]` display shortcode.

@@ -200,7 +200,7 @@ final class Site_Health {
 				),
 				'local_only'         => array(
 					'label' => __( 'Local-only mode', 'author-or-user-image' ),
-					'value' => get_option( Local_Fallback::OPTION, false ) ? $yes : $no,
+					'value' => ( new Local_Fallback( $this->store ) )->is_enabled() ? $yes : $no,
 				),
 				'public_attachments' => array(
 					'label' => __( 'Avatar attachments still public', 'author-or-user-image' ),

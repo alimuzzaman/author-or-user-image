@@ -4,7 +4,7 @@ Tags: local avatar, profile picture, gravatar alternative
 Requires at least: 6.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 3.7.1
+Stable tag: 3.7.2
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -31,7 +31,7 @@ Features include:
 * Large photos are shrunk in the browser before upload, so a phone photo over the size limits still works.
 * An optional WP-CLI command that copies existing Gravatar images into the site as local avatars (`wp zmai gravatar import`).
 * WP-CLI commands to set a user's avatar from a file on the server, remove it, list the users who have one, and disable or allow uploads for a user (`wp zmai avatar`).
-* WP-CLI commands to read and change the plugin settings (`wp zmai settings`).
+* WP-CLI commands to read and change the plugin settings (`wp zmai settings`) and to show a summary of the plugin on a site (`wp zmai status`).
 * Personal-data export and erasure integration.
 * Upgrade migration for images and blocked-user settings created by older versions.
 
@@ -209,6 +209,10 @@ Gravatar's privacy policy: https://automattic.com/privacy/
 
 == Upgrade Notice ==
 
+= 3.7.2 =
+
+Adds `wp zmai status`, a one-screen summary of the plugin on a site, and corrects the local-only field on the Site Health Info screen.
+
 = 3.7.1 =
 
 Adds `wp zmai settings list` and `wp zmai settings set`, so the plugin settings can be read and changed from the command line.
@@ -266,6 +270,11 @@ Fixes privacy erasure and avatar cleanup during user deletion. Release metadata 
 Major security and standards rewrite. Existing settings and legacy JPG avatars are migrated automatically and remain available as fallbacks.
 
 == Changelog ==
+
+= 3.7.2 =
+
+* Added `wp zmai status`. It shows the plugin and data versions, whether the data upgrade has finished, how many users have an avatar or are blocked, the defaults, the main settings, the image formats the server can process, and avatar locks left by a stopped operation. It only reads, and it prints no logins or email addresses.
+* Fixed: **Tools > Site Health > Info** reported local-only mode as on after the mode had been saved as off.
 
 = 3.7.1 =
 
