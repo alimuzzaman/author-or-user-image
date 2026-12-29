@@ -4,7 +4,7 @@ Tags: local avatar, profile picture, gravatar alternative
 Requires at least: 6.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 3.7.0
+Stable tag: 3.7.1
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -31,6 +31,7 @@ Features include:
 * Large photos are shrunk in the browser before upload, so a phone photo over the size limits still works.
 * An optional WP-CLI command that copies existing Gravatar images into the site as local avatars (`wp zmai gravatar import`).
 * WP-CLI commands to set a user's avatar from a file on the server, remove it, list the users who have one, and disable or allow uploads for a user (`wp zmai avatar`).
+* WP-CLI commands to read and change the plugin settings (`wp zmai settings`).
 * Personal-data export and erasure integration.
 * Upgrade migration for images and blocked-user settings created by older versions.
 
@@ -208,6 +209,10 @@ Gravatar's privacy policy: https://automattic.com/privacy/
 
 == Upgrade Notice ==
 
+= 3.7.1 =
+
+Adds `wp zmai settings list` and `wp zmai settings set`, so the plugin settings can be read and changed from the command line.
+
 = 3.7.0 =
 
 Adds the `[author_or_user_image]` shortcode, which shows the avatar of the post author or of a named user.
@@ -261,6 +266,13 @@ Fixes privacy erasure and avatar cleanup during user deletion. Release metadata 
 Major security and standards rewrite. Existing settings and legacy JPG avatars are migrated automatically and remain available as fallbacks.
 
 == Changelog ==
+
+= 3.7.1 =
+
+* Added `wp zmai settings list`. It shows the settings from **Users > Avatar Management > Settings**: avatar size, who can upload, the role list, local-only mode and the uninstall choice.
+* Added `wp zmai settings set <name> <value>`. It changes one setting and refuses values the settings screen would not accept, such as an avatar size outside 32 to 1024 or a role the site does not have.
+* After a change of the avatar size the command reminds you to run `wp zmai regenerate`.
+* `wp zmai settings set` drops a saved role that no longer exists instead of failing, and reports an error when `avatar_size` or `delete_data_on_uninstall` could not be stored.
 
 = 3.7.0 =
 

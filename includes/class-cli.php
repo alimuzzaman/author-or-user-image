@@ -76,6 +76,8 @@ final class CLI {
 		\WP_CLI::add_command( 'zmai avatar block', array( self::$instance, 'avatar_block' ) );
 		\WP_CLI::add_command( 'zmai avatar unblock', array( self::$instance, 'avatar_unblock' ) );
 		\WP_CLI::add_command( 'zmai avatar blocked', array( self::$instance, 'avatar_blocked' ) );
+		\WP_CLI::add_command( 'zmai settings list', array( self::$instance, 'settings_list' ) );
+		\WP_CLI::add_command( 'zmai settings set', array( self::$instance, 'settings_set' ) );
 		\WP_CLI::add_command( 'zmai gravatar import', array( self::$instance, 'gravatar_import' ) );
 	}
 
@@ -994,6 +996,168 @@ final class CLI {
 			return;
 		}
 		\WP_CLI\Utils\format_items( $format, $rows, array( 'user_id', 'user_login' ) );
+	}
+
+	/**
+	 * Show the plugin settings of this site.
+	 *
+	 * The same settings as Users > Avatar Management > Settings.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--format=<format>]
+	 * : Output format (table, json, csv). Default: table.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp zmai settings list --format=json
+	 *
+	 * @param array $args       Positional arguments.
+	 * @param array $assoc_args Associative options.
+	 * @return void
+	 */
+	public function settings_list( $args, $assoc_args ) {
+		unset( $args );
+		$format = $this->avatar_format( $assoc_args, array( 'table', 'json', 'csv' ) );
+		$rows   = array();
+		foreach ( $this->settings_values() as $name => $value ) {
+			$rows[] = array(
+				'name'  => $name,
+				'value' => $value,
+			);
+		}
+		if ( 'json' === $format ) {
+			\WP_CLI::line( (string) wp_json_encode( $rows ) );
+			return;
+		}
+		\WP_CLI\Utils\format_items( $format, $rows, array( 'name', 'value' ) );
+	}
+
+	/**
+	 * Change one plugin setting of this site.
+	 *
+	 * ## OPTIONS
+	 *
+	 * <name>
+	 * : avatar_size, upload_policy, upload_roles, local_only_mode or delete_data_on_uninstall.
+	 *
+	 * <value>
+	 * : avatar_size: 32 to 1024 (pixels). upload_policy: all or roles. upload_roles: role slugs
+	 * separated by commas, or an empty value for none. local_only_mode: off, default or initials.
+	 * delete_data_on_uninstall: yes or no.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp zmai settings set avatar_size 200
+	 *     wp zmai settings set upload_roles author,editor
+	 *     wp zmai settings set upload_policy roles
+	 *
+	 * @param array $args       Positional arguments.
+	 * @param array $assoc_args Associative options.
+	 * @return void
+	 */
+	public function settings_set( $args, $assoc_args ) {
+		unset( $assoc_args );
+		$name    = isset( $args[0] ) && is_string( $args[0] ) ? $args[0] : '';
+		$value   = isset( $args[1] ) && is_scalar( $args[1] ) ? trim( (string) $args[1] ) : null;
+		$current = $this->settings_values();
+		if ( ! isset( $current[ $name ] ) ) {
+			\WP_CLI::error( sprintf( 'Setting must be one of: %s.', implode( ', ', array_keys( $current ) ) ) );
+		}
+		if ( null === $value ) {
+			\WP_CLI::error( 'Provide a value.' );
+		}
+
+		$policy = new Upload_Policy( $this->store );
+		$result = true;
+		if ( 'avatar_size' === $name ) {
+			if ( 1 !== preg_match( '/^[1-9][0-9]{1,3}$/D', $value ) || (int) $value < 32 || (int) $value > 1024 ) {
+				\WP_CLI::error( 'avatar_size must be a whole number from 32 to 1024.' );
+			}
+			$this->store->update_size( (int) $value );
+		} elseif ( 'delete_data_on_uninstall' === $name ) {
+			if ( ! in_array( $value, array( 'yes', 'no' ), true ) ) {
+				\WP_CLI::error( 'delete_data_on_uninstall must be yes or no.' );
+			}
+			update_option( Image_Store::DELETE_DATA_OPTION, 'yes' === $value ? 1 : 0, false );
+		} elseif ( 'local_only_mode' === $name ) {
+			if ( ! in_array( $value, Local_Fallback::MODES, true ) ) {
+				\WP_CLI::error( sprintf( 'local_only_mode must be one of: %s.', implode( ', ', Local_Fallback::MODES ) ) );
+			}
+			$result = ( new Local_Fallback( $this->store ) )->save_mode( $value );
+		} else {
+			$saved = $policy->get_policy();
+			$roles = 'invalid' === $saved['mode'] ? array() : $saved['roles'];
+			$mode  = 'roles' === $saved['mode'] ? 'roles' : 'legacy';
+			// A role that was deleted after the list was saved would make the save fail.
+			$roles = array_values(
+				array_filter(
+					$roles,
+					function ( $role ) {
+						return $this->store->is_valid_role_slug( $role ) && wp_roles()->is_role( $role );
+					}
+				)
+			);
+			if ( 'upload_policy' === $name ) {
+				if ( ! in_array( $value, array( 'all', 'roles' ), true ) ) {
+					\WP_CLI::error( 'upload_policy must be all or roles.' );
+				}
+				$mode = 'all' === $value ? 'legacy' : 'roles';
+			} else {
+				$roles = '' === $value ? array() : array_map( 'trim', explode( ',', $value ) );
+				foreach ( $roles as $role ) {
+					if ( ! $this->store->is_valid_role_slug( $role ) || ! wp_roles()->is_role( $role ) ) {
+						\WP_CLI::error( sprintf( 'No role on this site has the slug "%s".', $role ) );
+					}
+				}
+				$roles = array_values( array_unique( $roles ) );
+			}
+			$result = $policy->save_policy(
+				array(
+					'mode'  => $mode,
+					'roles' => $roles,
+				)
+			);
+		}
+		if ( is_wp_error( $result ) ) {
+			\WP_CLI::error( $result->get_error_message() );
+		}
+		Image_Store::reset_request_cache();
+		$updated = $this->settings_values();
+		$wanted  = 'avatar_size' === $name ? (string) (int) $value : $value;
+		if ( in_array( $name, array( 'avatar_size', 'delete_data_on_uninstall' ), true ) && $wanted !== $updated[ $name ] ) {
+			\WP_CLI::error( sprintf( '%s could not be saved. Check the database and try again.', $name ) );
+		}
+		\WP_CLI::success( sprintf( '%1$s is now %2$s.', $name, '' === $updated[ $name ] ? '(empty)' : $updated[ $name ] ) );
+		if ( 'avatar_size' === $name && $current[ $name ] !== $updated[ $name ] ) {
+			\WP_CLI::line( 'Existing avatars keep their size until you run "wp zmai regenerate".' );
+		}
+		if ( 'upload_roles' === $name && 'all' === $updated['upload_policy'] ) {
+			\WP_CLI::line( 'The role list is not used while upload_policy is all.' );
+		}
+	}
+
+	/**
+	 * Read the plugin settings of this site as printable strings.
+	 *
+	 * @return array<string,string>
+	 */
+	private function settings_values() {
+		$this->store->clear_option_cache( Upload_Policy::OPTION );
+		$this->store->clear_option_cache( Local_Fallback::OPTION );
+		$policy = ( new Upload_Policy( $this->store ) )->get_policy();
+		$modes  = array(
+			'legacy'  => 'all',
+			'roles'   => 'roles',
+			'invalid' => 'invalid',
+		);
+		return array(
+			'avatar_size'              => (string) $this->store->get_size(),
+			'upload_policy'            => $modes[ $policy['mode'] ] ?? 'invalid',
+			'upload_roles'             => implode( ',', $policy['roles'] ),
+			'local_only_mode'          => ( new Local_Fallback( $this->store ) )->get_mode(),
+			'delete_data_on_uninstall' => get_option( Image_Store::DELETE_DATA_OPTION, false ) ? 'yes' : 'no',
+		);
 	}
 
 	/**
