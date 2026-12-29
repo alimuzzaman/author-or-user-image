@@ -85,6 +85,9 @@ wp --path=/absolute/disposable/wordpress --require=/absolute/plugin/tests/candid
 wp --path=/absolute/disposable/wordpress --require=/absolute/plugin/tests/candidate-bootstrap.php eval-file /absolute/plugin/tests/release-340.php
 ```
 
+`release-361.php` covers `wp zmai avatar block`, `unblock` and `blocked`. It
+and later release suites share `fixture-release.php`.
+
 `release-360.php` covers the Gravatar import and `wp zmai gravatar import`.
 `tests/gravatar-stub.php` answers in place of gravatar.com, so the suite sends
 nothing to the network.

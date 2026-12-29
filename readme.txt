@@ -4,7 +4,7 @@ Tags: local avatar, profile picture, gravatar alternative
 Requires at least: 6.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 3.6.0
+Stable tag: 3.6.1
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -29,7 +29,7 @@ Features include:
 * An importer for avatars from Simple Local Avatars, One User Avatar, WP User Avatar, WP User Avatars, and User Profile Picture / Metronet, available in admin and via WP-CLI (`wp zmai import`).
 * Large photos are shrunk in the browser before upload, so a phone photo over the size limits still works.
 * An optional WP-CLI command that copies existing Gravatar images into the site as local avatars (`wp zmai gravatar import`).
-* WP-CLI commands to set a user's avatar from a file on the server, remove it, or list the users who have one (`wp zmai avatar`).
+* WP-CLI commands to set a user's avatar from a file on the server, remove it, list the users who have one, and disable or allow uploads for a user (`wp zmai avatar`).
 * Personal-data export and erasure integration.
 * Upgrade migration for images and blocked-user settings created by older versions.
 
@@ -203,6 +203,10 @@ Gravatar's privacy policy: https://automattic.com/privacy/
 
 == Upgrade Notice ==
 
+= 3.6.1 =
+
+Adds `wp zmai avatar block`, `unblock` and `blocked`, so avatar uploads can be disabled for a user from the command line.
+
 = 3.6.0 =
 
 Adds `wp zmai gravatar import`, an optional command that copies existing Gravatar images into the site as local avatars. Nothing is sent to Gravatar unless you run it.
@@ -244,6 +248,13 @@ Fixes privacy erasure and avatar cleanup during user deletion. Release metadata 
 Major security and standards rewrite. Existing settings and legacy JPG avatars are migrated automatically and remain available as fallbacks.
 
 == Changelog ==
+
+= 3.6.1 =
+
+* Added `wp zmai avatar block <user>`. It disables avatar uploads for a user and deletes the avatar they have, the same as **Block** on **Users > Avatar Management**. It asks for confirmation unless `--yes` is given.
+* Added `wp zmai avatar unblock <user>`. It allows the user to upload again. The deleted avatar is not restored.
+* Added `wp zmai avatar blocked`. It lists the users of the site who have uploads disabled, as a table, JSON, CSV, user IDs or a count.
+* `wp zmai avatar block` on a user who is already blocked but still has an avatar now deletes that avatar instead of reporting that nothing is left to do.
 
 = 3.6.0 =
 

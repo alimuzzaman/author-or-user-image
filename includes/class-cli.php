@@ -73,6 +73,9 @@ final class CLI {
 		\WP_CLI::add_command( 'zmai avatar set', array( self::$instance, 'avatar_set' ) );
 		\WP_CLI::add_command( 'zmai avatar remove', array( self::$instance, 'avatar_remove' ) );
 		\WP_CLI::add_command( 'zmai avatar list', array( self::$instance, 'avatar_list' ) );
+		\WP_CLI::add_command( 'zmai avatar block', array( self::$instance, 'avatar_block' ) );
+		\WP_CLI::add_command( 'zmai avatar unblock', array( self::$instance, 'avatar_unblock' ) );
+		\WP_CLI::add_command( 'zmai avatar blocked', array( self::$instance, 'avatar_blocked' ) );
 		\WP_CLI::add_command( 'zmai gravatar import', array( self::$instance, 'gravatar_import' ) );
 	}
 
@@ -856,6 +859,141 @@ final class CLI {
 		if ( 'table' === $format ) {
 			\WP_CLI::success( $message );
 		}
+	}
+
+	/**
+	 * Disable avatar uploads for a user and delete the avatar they have.
+	 *
+	 * The same as "Block" on Users > Avatar Management. The user then shows the role or site
+	 * default avatar, or Gravatar when neither is set, and cannot upload a new image.
+	 *
+	 * ## OPTIONS
+	 *
+	 * <user>
+	 * : User ID, login or email address.
+	 *
+	 * [--yes]
+	 * : Skip the confirmation prompt.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp zmai avatar block maya --yes
+	 *
+	 * @param array $args       Positional arguments.
+	 * @param array $assoc_args Associative options.
+	 * @return void
+	 */
+	public function avatar_block( $args, $assoc_args ) {
+		$user = $this->avatar_user( $args[0] ?? '' );
+		Image_Store::reset_request_cache();
+		// An earlier block that failed half-way can leave the avatar in place; finish it then.
+		$left = $this->store->has_avatar( $user->ID ) || (int) $this->store->read_value( $user->ID, Image_Store::USER_META, '' ) > 0 || $this->store->has_avatar_leftovers( $user->ID );
+		if ( $this->store->is_blocked( $user->ID ) && ! $left ) {
+			\WP_CLI::success( sprintf( 'Avatar uploads are already disabled for %s.', $user->user_login ) );
+			return;
+		}
+		\WP_CLI::confirm( sprintf( 'Disable avatar uploads for %s and delete the avatar they have?', $user->user_login ), $assoc_args );
+		$result = $this->store->set_blocked( $user->ID, true );
+		if ( is_wp_error( $result ) ) {
+			\WP_CLI::error( $result->get_error_message() );
+		}
+		\WP_CLI::success( sprintf( 'Avatar uploads disabled for %s.', $user->user_login ) );
+	}
+
+	/**
+	 * Allow a user to upload an avatar again.
+	 *
+	 * The avatar that was deleted when the user was blocked is not restored.
+	 *
+	 * ## OPTIONS
+	 *
+	 * <user>
+	 * : User ID, login or email address.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp zmai avatar unblock maya
+	 *
+	 * @param array $args       Positional arguments.
+	 * @param array $assoc_args Associative options.
+	 * @return void
+	 */
+	public function avatar_unblock( $args, $assoc_args ) {
+		unset( $assoc_args );
+		$user = $this->avatar_user( $args[0] ?? '' );
+		Image_Store::reset_request_cache();
+		if ( ! $this->store->is_blocked( $user->ID ) ) {
+			\WP_CLI::success( sprintf( 'Avatar uploads are not disabled for %s.', $user->user_login ) );
+			return;
+		}
+		$result = $this->store->set_blocked( $user->ID, false );
+		if ( is_wp_error( $result ) ) {
+			\WP_CLI::error( $result->get_error_message() );
+		}
+		\WP_CLI::success( sprintf( 'Avatar uploads allowed again for %s.', $user->user_login ) );
+	}
+
+	/**
+	 * List the users of this site who have avatar uploads disabled.
+	 *
+	 * A user blocked in a version before 3.0 whose block has not been upgraded yet is treated
+	 * as blocked by the site but is not in this list. `wp zmai upgrade` brings them in.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--format=<format>]
+	 * : Output format (table, json, csv, ids, count). Default: table.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp zmai avatar blocked --format=ids
+	 *
+	 * @param array $args       Positional arguments.
+	 * @param array $assoc_args Associative options.
+	 * @return void
+	 */
+	public function avatar_blocked( $args, $assoc_args ) {
+		unset( $args );
+		$format = $this->avatar_format( $assoc_args, array( 'table', 'json', 'csv', 'ids', 'count' ) );
+		$rows   = array();
+		$paged  = 1;
+		do {
+			$users = get_users(
+				array(
+					'blog_id'     => get_current_blog_id(),
+					'meta_key'    => Image_Store::user_meta_key( Image_Store::BLOCKED_META ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- Operator-run listing, paged.
+					'meta_value'  => '1', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- Operator-run listing, paged.
+					'orderby'     => 'ID',
+					'order'       => 'ASC',
+					'number'      => 200,
+					'paged'       => $paged,
+					'count_total' => false,
+					'fields'      => array( 'ID', 'user_login' ),
+				)
+			);
+			foreach ( $users as $user ) {
+				$rows[] = array(
+					'user_id'    => (int) $user->ID,
+					'user_login' => (string) $user->user_login,
+				);
+			}
+			++$paged;
+			$more = 200 === count( $users );
+		} while ( $more );
+
+		if ( 'count' === $format ) {
+			\WP_CLI::line( (string) count( $rows ) );
+			return;
+		}
+		if ( 'ids' === $format ) {
+			\WP_CLI::line( implode( ' ', wp_list_pluck( $rows, 'user_id' ) ) );
+			return;
+		}
+		if ( 'json' === $format ) {
+			\WP_CLI::line( (string) wp_json_encode( $rows ) );
+			return;
+		}
+		\WP_CLI\Utils\format_items( $format, $rows, array( 'user_id', 'user_login' ) );
 	}
 
 	/**
