@@ -4,7 +4,7 @@ Tags: local avatar, profile picture, gravatar alternative
 Requires at least: 6.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 3.7.3
+Stable tag: 3.7.4
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -104,6 +104,10 @@ Place the block or shortcode as standalone content. Nesting it inside another fo
 = How do I set avatars for many users at once? =
 
 Put the image files on the server and write a CSV file with one line per user: the user (ID, login or email address), a comma, and the path of the image. Run `wp zmai avatar import-csv staff.csv --dry-run` to check the file, then run it again without `--dry-run`. Relative image paths start from the folder of the CSV file. Add `--skip-existing` to leave users alone who already have an avatar. The image files are only read.
+
+= How do I back up avatars or move them to another site? =
+
+Run `wp zmai avatar export /path/to/folder`. The folder must exist and must be outside the WordPress folder and the uploads folder, because the exported files are the images before cropping. The command writes one image per user and a file named `avatars.csv`. Copy the folder to the other server and run `wp zmai avatar import-csv /path/to/folder/avatars.csv` there. Users are matched by login, so the logins must be the same on both sites. The crop each user chose is not exported; the import crops every image around its centre again. Keep the folder where the web server does not serve files: the command refuses the WordPress, content and uploads folders and the folder of the site address, but it cannot know about other folders your web server publishes.
 
 = How do I show an avatar in a post or page? =
 
@@ -213,6 +217,10 @@ Gravatar's privacy policy: https://automattic.com/privacy/
 
 == Upgrade Notice ==
 
+= 3.7.4 =
+
+Adds `wp zmai avatar export`, which copies the avatar images of a site into a folder for a backup or a move to another site.
+
 = 3.7.3 =
 
 Adds `wp zmai avatar import-csv`, which sets the avatars of many users from a CSV file of users and image files.
@@ -278,6 +286,15 @@ Fixes privacy erasure and avatar cleanup during user deletion. Release metadata 
 Major security and standards rewrite. Existing settings and legacy JPG avatars are migrated automatically and remain available as fallbacks.
 
 == Changelog ==
+
+= 3.7.4 =
+
+* Added `wp zmai avatar export <dir>`. It copies the stored image of every user who has an avatar into a folder and writes `avatars.csv`, which lists them. `wp zmai avatar import-csv` reads that file, so the folder works as a backup or to move avatars to another site.
+* `import-csv` reads a list of up to 2 MiB, which is tens of thousands of users. Split a larger `avatars.csv` into several files before importing it.
+* The exported images and `avatars.csv` can be read only by the server account that ran the command. A very large photo is exported as it was stored, not as the scaled copy WordPress attaches. When a photo is missing on the site or cannot be written, that user keeps the image and the row of an earlier export into the same folder; the rest of `avatars.csv` follows the site.
+* The images are the stored originals, before cropping. The command therefore refuses a folder inside the WordPress folder, the content folder, the uploads folder or the folder of the site address, where a browser could reach the files, and it reminds you to keep the folder out of the web server's reach. The crop each user chose is not exported.
+* Files already in the folder are not replaced unless `--force` is given. The site itself is not changed.
+* `avatars.csv` lists every user as `login:<login>`, so a login made of digits only is restored to the right user and no cell starts like a spreadsheet formula. The list is written in one step, so a failed run leaves no half-written file.
 
 = 3.7.3 =
 

@@ -85,6 +85,9 @@ wp --path=/absolute/disposable/wordpress --require=/absolute/plugin/tests/candid
 wp --path=/absolute/disposable/wordpress --require=/absolute/plugin/tests/candidate-bootstrap.php eval-file /absolute/plugin/tests/release-340.php
 ```
 
+`release-374.php` covers `wp zmai avatar export` and the round trip through
+`wp zmai avatar import-csv`.
+
 `release-373.php` covers `wp zmai avatar import-csv`.
 
 `release-372.php` covers `wp zmai status` and the local-only field on the Site

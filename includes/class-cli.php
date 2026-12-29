@@ -77,6 +77,7 @@ final class CLI {
 		\WP_CLI::add_command( 'zmai avatar unblock', array( self::$instance, 'avatar_unblock' ) );
 		\WP_CLI::add_command( 'zmai avatar blocked', array( self::$instance, 'avatar_blocked' ) );
 		\WP_CLI::add_command( 'zmai avatar import-csv', array( self::$instance, 'avatar_import_csv' ) );
+		\WP_CLI::add_command( 'zmai avatar export', array( self::$instance, 'avatar_export' ) );
 		\WP_CLI::add_command( 'zmai settings list', array( self::$instance, 'settings_list' ) );
 		\WP_CLI::add_command( 'zmai settings set', array( self::$instance, 'settings_set' ) );
 		\WP_CLI::add_command( 'zmai status', array( self::$instance, 'status' ) );
@@ -1363,6 +1364,209 @@ final class CLI {
 	}
 
 	/**
+	 * Copy the avatar images of this site into a folder, with a CSV file that lists them.
+	 *
+	 * Writes one image per user who has an avatar, named after the user ID and login, and
+	 * "avatars.csv" with a line per user. "wp zmai avatar import-csv" reads that file, so the
+	 * folder can be used as a backup or to move avatars to another site. Users are listed by
+	 * login, so the other site needs the same logins. The images are the stored originals,
+	 * before cropping, and the crop each user chose is not exported: an import crops every
+	 * image around its centre again. Nothing on the site is changed.
+	 *
+	 * Keep the folder where the web server does not serve files. The command refuses a folder
+	 * inside the WordPress folder, the content folder, the uploads folder or the folder of the
+	 * site address, but it cannot know about any other folder the web server publishes.
+	 *
+	 * The files are created so that only the account running the command can read them, and a
+	 * folder that does not allow that (some network shares) is refused. On Windows the files
+	 * take the permissions of the folder instead: choose a folder only your account can open.
+	 *
+	 * ## OPTIONS
+	 *
+	 * <dir>
+	 * : An existing, writable folder outside the WordPress and uploads folders.
+	 *
+	 * [--force]
+	 * : Replace files of the same name that are already in the folder.
+	 *
+	 * [--format=<format>]
+	 * : Output format (table, json). Default: table.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp zmai avatar export /srv/backup/avatars
+	 *
+	 * @param array $args       Positional arguments.
+	 * @param array $assoc_args Associative options.
+	 * @return void
+	 */
+	public function avatar_export( $args, $assoc_args ) {
+		$format = $this->avatar_format( $assoc_args, array( 'table', 'json' ) );
+		$force  = (bool) \WP_CLI\Utils\get_flag_value( $assoc_args, 'force', false );
+		$dir    = isset( $args[0] ) && is_string( $args[0] ) ? $args[0] : '';
+		if ( '' === $dir || false !== strpos( $dir, '://' ) || ! is_dir( $dir ) || Image_Processor::is_symlink_path( untrailingslashit( $dir ) ) ) {
+			\WP_CLI::error( 'Provide an existing folder.' );
+		}
+		$dir = (string) realpath( $dir );
+		if ( '' === $dir || ! wp_is_writable( $dir ) ) {
+			\WP_CLI::error( 'The folder is not writable.' );
+		}
+		$inside = trailingslashit( wp_normalize_path( $dir ) );
+		foreach ( $this->export_public_roots() as $public ) {
+			$public = trailingslashit( $public );
+			// Windows paths differ in case and in the direction of the slashes.
+			if ( 0 === ( '\\' === DIRECTORY_SEPARATOR ? stripos( $inside, $public ) : strpos( $inside, $public ) ) ) {
+				\WP_CLI::error( 'Choose a folder outside the WordPress folder and the uploads folder. The exported files are the images before cropping.' );
+			}
+		}
+		$manifest = $dir . '/avatars.csv';
+		if ( Image_Processor::is_symlink_path( $manifest ) || ( ! $force && file_exists( $manifest ) ) ) {
+			\WP_CLI::error( 'The folder already holds avatars.csv. Choose an empty folder or pass --force.' );
+		}
+
+		$report       = array(
+			'directory' => $dir,
+			'exported'  => 0,
+			'missing'   => 0,
+			'failed'    => 0,
+			'kept'      => 0,
+		);
+		$lines        = array();
+		$unsafe       = array();
+		$uploads_root = wp_get_upload_dir();
+		$uploads_root = isset( $uploads_root['basedir'] ) ? realpath( (string) $uploads_root['basedir'] ) : false;
+		$uploads_root = $uploads_root ? untrailingslashit( wp_normalize_path( $uploads_root ) ) : '';
+		foreach ( $this->avatar_rows() as $row ) {
+			// WordPress may have attached a scaled-down copy of a very large photo; the photo
+			// as it was stored is the one to keep.
+			$source = function_exists( 'wp_get_original_image_path' ) ? wp_get_original_image_path( $row['attachment_id'], true ) : false;
+			// The name of that photo comes from the attachment's metadata, so it is used only
+			// when it resolves to a file inside the uploads folder.
+			$inside = false;
+			if ( is_string( $source ) && '' !== $source && is_file( $source ) && '' !== $uploads_root ) {
+				$real   = realpath( $source );
+				$inside = $real && 0 === strpos( wp_normalize_path( $real ), $uploads_root . '/' );
+			}
+			$source = $inside ? $source : get_attached_file( $row['attachment_id'], true );
+			$source = is_string( $source ) && '' !== $source ? realpath( $source ) : false;
+			if ( ! $source || ! is_file( $source ) || ! is_readable( $source ) ) {
+				++$report['missing'];
+				$unsafe[ 'login:' . $row['user_login'] ] = true;
+				continue;
+			}
+			$extension = strtolower( (string) pathinfo( $source, PATHINFO_EXTENSION ) );
+			$login     = substr( (string) preg_replace( '/[^A-Za-z0-9._-]/', '_', $row['user_login'] ), 0, 60 );
+			$name      = $row['user_id'] . '-' . trim( $login, '.' ) . '.' . $extension;
+			$target    = $dir . '/' . $name;
+			// Copied under a name nobody can guess and then renamed: a rename replaces a link that
+			// sits at the target name, where a copy would write through it to another file.
+			$staged = ! Image_Processor::is_symlink_path( $target ) && ( $force || ! file_exists( $target ) ) && ! is_dir( $target ) ? $this->export_private_file( $dir ) : false;
+			$copied = $staged && copy( $source, $staged );
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- Both names are in the operator's folder, outside the WordPress filesystem API's reach.
+			if ( ! $copied || ! rename( $staged, $target ) ) {
+				if ( $staged && file_exists( $staged ) ) {
+					wp_delete_file( $staged );
+				}
+				++$report['failed'];
+				$unsafe[ 'login:' . $row['user_login'] ] = true;
+				continue;
+			}
+			++$report['exported'];
+			// "login:" makes the import match the login and nothing else: a login made of digits is
+			// not read as a user ID on the other site, and no cell starts with a character that a
+			// spreadsheet would read as a formula.
+			$lines[] = array( 'login:' . $row['user_login'], $name );
+		}
+
+		// A user whose photo is missing on the site or could not be written keeps the row and
+		// the file of an earlier export into this folder, so that copy can still be restored.
+		// Every other row is new: users who joined, changed or removed their avatar since.
+		if ( $unsafe && is_file( $manifest ) && ! Image_Processor::is_symlink_path( $manifest ) && filesize( $manifest ) <= 16 * MB_IN_BYTES ) {
+			$earlier = fopen( $manifest, 'rb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Reads the list this command wrote into the operator's folder.
+			while ( $earlier ) {
+				$old = fgetcsv( $earlier, 0, ',', '"', '\\' );
+				if ( false === $old ) {
+					break;
+				}
+				$who  = isset( $old[0] ) ? (string) $old[0] : '';
+				$file = isset( $old[1] ) ? (string) $old[1] : '';
+				if ( ! isset( $unsafe[ $who ] ) || '' === $file || wp_basename( $file ) !== $file || '.' === $file[0] ) {
+					continue;
+				}
+				if ( is_file( $dir . '/' . $file ) && ! Image_Processor::is_symlink_path( $dir . '/' . $file ) ) {
+					$lines[] = array( $who, $file );
+					++$report['kept'];
+					unset( $unsafe[ $who ] );
+				}
+			}
+			if ( $earlier ) {
+				fclose( $earlier ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Closes the stream opened above.
+			}
+		}
+		// Written under another name first, so a failure never leaves half a list behind.
+		$partial = $this->export_private_file( $dir );
+		$handle  = $partial ? fopen( $partial, 'wb' ) : false; // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Writes an operator-requested file outside the web root.
+		$written = (bool) $handle;
+		if ( $handle ) {
+			array_unshift( $lines, array( 'user', 'file' ) );
+			foreach ( $lines as $line ) {
+				$written = $written && false !== fputcsv( $handle, $line, ',', '"', '\\' );
+			}
+			$written = fclose( $handle ) && $written; // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Closes the stream opened above.
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- Both names are in the operator's folder, outside the WordPress filesystem API's reach.
+			$written = $written && ! Image_Processor::is_symlink_path( $manifest ) && rename( $partial, $manifest );
+			if ( ! $written ) {
+				wp_delete_file( $partial );
+			}
+		}
+		if ( ! $written ) {
+			\WP_CLI::error( 'avatars.csv could not be written. The folder may not allow private files, as some network shares do not. The images copied so far are in the folder.' );
+		}
+
+		if ( 'json' === $format ) {
+			\WP_CLI::line( (string) wp_json_encode( $report ) );
+		} else {
+			\WP_CLI\Utils\format_items( 'table', array( $report ), array_keys( $report ) );
+		}
+		if ( $report['failed'] ) {
+			\WP_CLI::error( sprintf( '%1$d images could not be written. Files of the same name may already be in the folder, or the folder does not allow private files. %2$d users keep the image and the row of an earlier export.', $report['failed'], $report['kept'] ) );
+		}
+		if ( $report['missing'] ) {
+			\WP_CLI::warning( sprintf( '%1$d avatars have no image file on the site and were not exported. %2$d users keep the image and the row of an earlier export. "wp zmai avatar list" shows who has an avatar.', $report['missing'], $report['kept'] ) );
+		}
+		\WP_CLI::warning( 'The folder holds the photos before cropping. Keep it where the web server does not serve files.' );
+		$this->avatar_success( $format, sprintf( '%d avatars exported. Import them elsewhere with "wp zmai avatar import-csv %s".', $report['exported'], $manifest ) );
+	}
+
+	/**
+	 * Folders a browser can reach, in which an export must not be written.
+	 *
+	 * @return array<int,string> Normalised paths without a trailing slash.
+	 */
+	private function export_public_roots() {
+		$uploads = wp_get_upload_dir();
+		$roots   = array( ABSPATH, WP_CONTENT_DIR, isset( $uploads['basedir'] ) ? (string) $uploads['basedir'] : '' );
+		// WordPress in a subfolder of the site: the folder of the site address is public too.
+		$home = untrailingslashit( (string) set_url_scheme( (string) get_option( 'home' ), 'http' ) );
+		$site = untrailingslashit( (string) set_url_scheme( (string) get_option( 'siteurl' ), 'http' ) );
+		$core = untrailingslashit( wp_normalize_path( ABSPATH ) );
+		if ( '' !== $home && 0 === stripos( $site, $home . '/' ) ) {
+			$below = substr( $site, strlen( $home ) );
+			if ( strlen( $core ) > strlen( $below ) && 0 === strcasecmp( substr( $core, -strlen( $below ) ), $below ) ) {
+				$roots[] = substr( $core, 0, -strlen( $below ) );
+			}
+		}
+		$public = array();
+		foreach ( $roots as $root ) {
+			$real = '' !== $root ? realpath( $root ) : false;
+			if ( $real ) {
+				$public[] = untrailingslashit( wp_normalize_path( $real ) );
+			}
+		}
+		return array_values( array_unique( $public ) );
+	}
+
+	/**
 	 * Copy Gravatar images into this site as local avatars.
 	 *
 	 * This is the only command that contacts an external service. For every selected user who
@@ -1628,6 +1832,35 @@ final class CLI {
 			'attachment_id' => $id,
 			'url'           => $id ? (string) $this->store->get_url( $user->ID, $this->store->get_size(), false ) : '',
 		);
+	}
+
+	/**
+	 * Create an empty file in the export folder that only the account running the command can
+	 * read, under a name nobody can guess.
+	 *
+	 * The file is made first and filled afterwards. PHP's tempnam() asks the system for a file
+	 * that is private from the moment it exists, whatever the process mask or the folder's own
+	 * rules allow, so the photos and the list of logins are never readable by other accounts.
+	 * The mode is read back, and a file others could open is not used.
+	 *
+	 * @param string $dir Export folder.
+	 * @return string|false Path of the new file, or false.
+	 */
+	private function export_private_file( $dir ) {
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_tempnam,WordPress.PHP.NoSilencedErrors.Discouraged -- A private file in the operator's folder; wp_tempnam() creates an ordinary one. PHP reports a folder it cannot write to with a notice, which the check below turns into a failure.
+		$path = @tempnam( $dir, 'zmai' );
+		if ( ! is_string( $path ) || '' === $path ) {
+			return false;
+		}
+		clearstatcache( true, $path );
+		// PHP falls back to the system's temporary folder when it cannot create the file here.
+		$here    = realpath( dirname( $path ) ) === realpath( $dir );
+		$private = '\\' === DIRECTORY_SEPARATOR || 0 === ( (int) fileperms( $path ) & 0077 );
+		if ( ! $here || ! $private ) {
+			wp_delete_file( $path );
+			return false;
+		}
+		return $path;
 	}
 
 	/**
