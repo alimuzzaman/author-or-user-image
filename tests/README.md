@@ -85,6 +85,8 @@ wp --path=/absolute/disposable/wordpress --require=/absolute/plugin/tests/candid
 wp --path=/absolute/disposable/wordpress --require=/absolute/plugin/tests/candidate-bootstrap.php eval-file /absolute/plugin/tests/release-340.php
 ```
 
+`release-370.php` covers the `[author_or_user_image]` display shortcode.
+
 `release-362.php` covers the avatar bulk actions on the site Users list.
 `e2e/users-bulk.spec.js` runs them in a browser.
 

@@ -17,6 +17,9 @@ final class Front_End {
 	/** Shortcode tag registered in register(). */
 	const SHORTCODE = 'author_or_user_image_upload';
 
+	/** Shortcode that displays a user's avatar. */
+	const DISPLAY_SHORTCODE = 'author_or_user_image';
+
 	/**
 	 * Avatar storage.
 	 *
@@ -84,6 +87,61 @@ final class Front_End {
 		wp_set_script_translations( 'zmai-avatar-upload-editor', 'author-or-user-image' );
 		register_block_type( ZMAI_PATH . 'blocks/avatar-upload', array( 'render_callback' => array( $this, 'render_form' ) ) );
 		add_shortcode( 'author_or_user_image_upload', array( $this, 'render_form' ) );
+		add_shortcode( self::DISPLAY_SHORTCODE, array( $this, 'render_avatar' ) );
+	}
+
+	/**
+	 * Render the display shortcode: the avatar of the post author or of a named user.
+	 *
+	 * Attributes: `user` (ID or login, default the author of the current post), `size` in pixels
+	 * (16 to 512, default 96), `link="author"` to link to the user's posts, and `class`.
+	 * A user is never looked up by email address. Shows nothing when there is no such user or avatars are off.
+	 *
+	 * @param array|string $attributes Shortcode attributes.
+	 * @return string
+	 */
+	public function render_avatar( $attributes = array() ) {
+		$attributes = shortcode_atts(
+			array(
+				'user'  => '',
+				'size'  => 96,
+				'link'  => '',
+				'class' => '',
+			),
+			is_array( $attributes ) ? $attributes : array(),
+			self::DISPLAY_SHORTCODE
+		);
+		$wanted     = is_scalar( $attributes['user'] ) ? trim( (string) $attributes['user'] ) : '';
+		$user       = false;
+		if ( '' === $wanted ) {
+			$post = get_post();
+			$user = $post instanceof \WP_Post && $post->post_author ? get_userdata( (int) $post->post_author ) : false;
+		} elseif ( 1 === preg_match( '/^[1-9][0-9]{0,9}$/D', $wanted ) ) {
+			$user = get_userdata( (int) $wanted );
+		} else {
+			// Looked up as a login only, never as an email address. A login may itself contain "@".
+			$user = get_user_by( 'login', $wanted );
+		}
+		if ( ! $user || ( is_multisite() && ! is_user_member_of_blog( $user->ID ) ) ) {
+			return '';
+		}
+
+		$size    = is_numeric( $attributes['size'] ) ? max( 16, min( 512, (int) $attributes['size'] ) ) : 96;
+		$classes = array( 'zmai-avatar' );
+		foreach ( preg_split( '/\s+/', is_scalar( $attributes['class'] ) ? (string) $attributes['class'] : '', -1, PREG_SPLIT_NO_EMPTY ) as $class ) {
+			$class = sanitize_html_class( $class );
+			if ( '' !== $class ) {
+				$classes[] = $class;
+			}
+		}
+		$avatar = get_avatar( $user->ID, $size, '', $user->display_name, array( 'class' => array_slice( array_unique( $classes ), 0, 6 ) ) );
+		if ( ! is_string( $avatar ) || '' === $avatar ) {
+			return '';
+		}
+		if ( 'author' === $attributes['link'] ) {
+			$avatar = '<a class="zmai-avatar-link" href="' . esc_url( get_author_posts_url( $user->ID ) ) . '">' . $avatar . '</a>';
+		}
+		return $avatar;
 	}
 
 	/**

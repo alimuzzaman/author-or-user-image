@@ -4,7 +4,7 @@ Tags: local avatar, profile picture, gravatar alternative
 Requires at least: 6.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 3.6.2
+Stable tag: 3.7.0
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -17,6 +17,7 @@ Author or User Image lets registered users upload an image that WordPress uses a
 Features include:
 
 * Self-service avatar upload and removal for registered users (`Users > Author or User Image`, standard WordPress Profile / Edit User screens, and front-end block/shortcode), with an interactive focal-point and zoom square crop picker.
+* An `[author_or_user_image]` shortcode that shows the avatar of the post author or of a named user.
 * An Avatar upload block with live block editor preview and `[author_or_user_image_upload]` shortcode with configurable preview visibility, preview size, alignment, and labels for signed-in visitors.
 * An upload setting that allows all users who can read, or only selected roles, on each site.
 * High-DPI 1× and 2× square renditions for new uploads and regenerations (`wp zmai regenerate`), without generating avatar crops for unrelated Media Library uploads.
@@ -98,6 +99,10 @@ Insert the **Avatar upload** block in the block editor. On a Classic Editor page
 The form changes only the signed-in visitor's own avatar. Presentation options (`showPreview`, `previewSize`, `alignment`, and button or link labels) are supported, while attributes that choose a user, an attachment, a source URL, or the default avatar are ignored. Logged-out visitors see a log-in link. Blocked users, and users the upload setting excludes, see the reason instead of the form. The form posts directly to WordPress, so uploads and removals work with JavaScript turned off.
 
 Place the block or shortcode as standalone content. Nesting it inside another form is not supported, and some themes nest content that way.
+
+= How do I show an avatar in a post or page? =
+
+Use the `[author_or_user_image]` shortcode. With no attributes it shows the avatar of the author of the current post at 96 pixels. `[author_or_user_image user="maya" size="128" link="author" class="round"]` shows the avatar of the user with the login `maya` at 128 pixels, linked to that user's posts, with an extra CSS class. `user` takes a user ID or a login. An email address is not looked up, unless it is also the user's login. In the block editor you can also use the core **Avatar** block, which shows the same image. A user who has no avatar here gets the same picture WordPress shows for them elsewhere: with Local-only mode off that is a Gravatar image, which the visitor's browser requests from gravatar.com; with Local-only mode on nothing is requested from Gravatar.
 
 = Do I need to exclude form pages from caching? =
 
@@ -203,6 +208,10 @@ Gravatar's privacy policy: https://automattic.com/privacy/
 
 == Upgrade Notice ==
 
+= 3.7.0 =
+
+Adds the `[author_or_user_image]` shortcode, which shows the avatar of the post author or of a named user.
+
 = 3.6.2 =
 
 Adds bulk actions to the Users list: remove local avatars, block avatar uploads, or allow them again for the selected users.
@@ -252,6 +261,13 @@ Fixes privacy erasure and avatar cleanup during user deletion. Release metadata 
 Major security and standards rewrite. Existing settings and legacy JPG avatars are migrated automatically and remain available as fallbacks.
 
 == Changelog ==
+
+= 3.7.0 =
+
+* Added the `[author_or_user_image]` shortcode. It shows the avatar of the author of the current post, or of the user given as `user` (a user ID or login).
+* `size` sets the size in pixels, from 16 to 512 (default 96). `link="author"` links the image to the user's posts. `class` adds CSS classes.
+* The shortcode uses the standard WordPress avatar function, so role defaults, the site default and local-only mode apply. It shows nothing for an unknown user or when avatars are turned off under **Settings > Discussion**. A user is not looked up by email address.
+* The readme says what the shortcode shows for a user without an avatar: the picture WordPress uses elsewhere, which is a Gravatar image unless Local-only mode is on.
 
 = 3.6.2 =
 

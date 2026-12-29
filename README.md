@@ -66,6 +66,12 @@ wp zmai avatar blocked [--format=table|json|csv|ids|count]
 
 Only presentation attributes are honored; user/URL/default attributes are ignored.
 
+```text
+[author_or_user_image user="maya" size="128" link="author" class="round"]
+```
+
+Shows an avatar. `user` is a user ID or login and defaults to the author of the current post; `size` is 16 to 512 pixels.
+
 ## Requirements
 
 - WordPress 6.6 or later (tested up to 7.2)
@@ -77,7 +83,7 @@ Only presentation attributes are honored; user/URL/default attributes are ignore
 - Release validation and packaging: see [docs/release-checklist.md](docs/release-checklist.md) and run:
   ```sh
   python3 tests/test-release-check.py
-  python3 tools/check-release.py --tag 3.6.2 --zip-output /tmp/author-or-user-image.zip
+  python3 tools/check-release.py --tag 3.7.0 --zip-output /tmp/author-or-user-image.zip
   ```
 - Disposable local WordPress test suites (PHP unit/integration, HTTP multipart, concurrency, REST, CLI, and Playwright E2E): see [tests/README.md](tests/README.md) and [tests/e2e/README.md](tests/e2e/README.md).
 - Lifecycle recovery documentation: [docs/lifecycle-recovery.md](docs/lifecycle-recovery.md).
