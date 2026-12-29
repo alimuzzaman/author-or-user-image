@@ -60,6 +60,10 @@ final class Admin {
 			add_filter( 'manage_users_custom_column', array( $this, 'render_users_column' ), 10, 3 );
 			add_filter( 'views_users', array( $this, 'add_users_views' ) );
 			add_filter( 'users_list_table_query_args', array( $this, 'filter_users_list_query' ) );
+			add_filter( 'bulk_actions-users', array( $this, 'add_users_bulk_actions' ) );
+			add_action( 'load-users.php', array( $this, 'run_users_bulk_action' ) );
+			add_filter( 'removable_query_args', array( $this, 'removable_bulk_args' ) );
+			add_action( 'admin_notices', array( $this, 'users_bulk_notice' ) );
 		}
 	}
 
@@ -351,6 +355,186 @@ final class Admin {
 			)
 		);
 		return (int) $query->get_total();
+	}
+
+	/**
+	 * Bulk actions this plugin adds to the site Users list.
+	 *
+	 * @var array<int,string>
+	 */
+	const USERS_BULK_ACTIONS = array( 'zmai_remove_avatar', 'zmai_block_avatar', 'zmai_unblock_avatar' );
+
+	/**
+	 * Query arguments that carry the result of a bulk action back to the Users list.
+	 */
+	const USERS_BULK_ARGS = array( 'zmai_bulk', 'zmai_count', 'zmai_skipped', 'zmai_failed' );
+
+	/**
+	 * Whether the current user may run avatar bulk actions on the site Users list.
+	 *
+	 * On a network WordPress lets only a user who can manage network users edit somebody else,
+	 * so a site administrator without that right is not offered actions that would do nothing.
+	 *
+	 * @return bool
+	 */
+	private function can_run_users_bulk_actions() {
+		return ! is_network_admin() && ! is_user_admin() && current_user_can( 'manage_options' ) && ( ! is_multisite() || current_user_can( 'manage_network_users' ) );
+	}
+
+	/**
+	 * Add avatar bulk actions to the site Users list for administrators.
+	 *
+	 * @param array<string,mixed> $actions Existing bulk actions.
+	 * @return array<string,mixed>
+	 */
+	public function add_users_bulk_actions( $actions ) {
+		if ( ! $this->can_run_users_bulk_actions() || ! is_array( $actions ) ) {
+			return $actions;
+		}
+		$actions['zmai_remove_avatar']  = __( 'Remove local avatar', 'author-or-user-image' );
+		$actions['zmai_block_avatar']   = __( 'Block avatar uploads and remove local avatar', 'author-or-user-image' );
+		$actions['zmai_unblock_avatar'] = __( 'Allow avatar uploads', 'author-or-user-image' );
+		return $actions;
+	}
+
+	/**
+	 * Run an avatar bulk action sent from the site Users list, then return to the list.
+	 *
+	 * This runs when users.php loads, not on the handle_bulk_actions-users filter: for an
+	 * action WordPress does not know, users.php first redirects to an address without the
+	 * nonce, so by the time that filter runs the request can no longer be verified.
+	 *
+	 * @return void
+	 */
+	public function run_users_bulk_action() {
+		if ( is_network_admin() || is_user_admin() ) {
+			return;
+		}
+		// phpcs:disable WordPress.Security.NonceVerification.Recommended -- Only picks out this plugin's actions; the nonce is checked below before anything changes.
+		$action = isset( $_REQUEST['action'] ) && is_string( $_REQUEST['action'] ) ? sanitize_key( wp_unslash( $_REQUEST['action'] ) ) : '';
+		if ( ! in_array( $action, self::USERS_BULK_ACTIONS, true ) || ! empty( $_REQUEST['filter_action'] ) || ! empty( $_REQUEST['changeit'] ) || ! empty( $_REQUEST['changeit2'] ) ) {
+			return;
+		}
+		$user_ids = isset( $_REQUEST['users'] ) && is_array( $_REQUEST['users'] ) ? array_map( 'absint', wp_unslash( $_REQUEST['users'] ) ) : array();
+		// phpcs:enable WordPress.Security.NonceVerification.Recommended
+		if ( ! $this->can_run_users_bulk_actions() ) {
+			wp_die( esc_html__( 'You are not allowed to do that.', 'author-or-user-image' ), '', array( 'response' => 403 ) );
+		}
+		check_admin_referer( 'bulk-users' );
+
+		$counts   = $this->apply_users_bulk_action( $action, $user_ids );
+		$sendback = wp_get_referer();
+		$sendback = is_string( $sendback ) && '' !== $sendback ? $sendback : admin_url( 'users.php' );
+		wp_safe_redirect(
+			add_query_arg(
+				array(
+					'zmai_bulk'    => $action,
+					'zmai_count'   => $counts['done'],
+					'zmai_skipped' => $counts['skipped'],
+					'zmai_failed'  => $counts['failed'],
+				),
+				remove_query_arg( self::USERS_BULK_ARGS, $sendback )
+			)
+		);
+		exit;
+	}
+
+	/**
+	 * Apply one avatar bulk action to the selected users of this site.
+	 *
+	 * A user is skipped when they are not a member of this site, when the current user may not
+	 * edit them, or when there is nothing to change for them.
+	 *
+	 * @param string         $action   One of USERS_BULK_ACTIONS.
+	 * @param array<int,int> $user_ids Selected user IDs.
+	 * @return array{done:int,skipped:int,failed:int}
+	 */
+	private function apply_users_bulk_action( $action, array $user_ids ) {
+		$counts  = array(
+			'done'    => 0,
+			'skipped' => 0,
+			'failed'  => 0,
+		);
+		$blog_id = get_current_blog_id();
+		foreach ( array_values( array_unique( array_filter( array_map( 'absint', $user_ids ) ) ) ) as $user_id ) {
+			if ( ! get_userdata( $user_id ) || ( is_multisite() && ! is_user_member_of_blog( $user_id, $blog_id ) ) || ! current_user_can( 'edit_user', $user_id ) ) {
+				++$counts['skipped'];
+				continue;
+			}
+			Image_Store::reset_request_cache();
+			$blocked = $this->store->is_blocked( $user_id );
+			// Files that an earlier removal could not delete count, so trying again finishes the job.
+			$has = $this->store->has_avatar( $user_id ) || $this->store->has_avatar_leftovers( $user_id );
+			if ( 'zmai_remove_avatar' === $action ) {
+				$result = $has ? $this->store->delete_user_avatar( $user_id ) : null;
+			} elseif ( 'zmai_block_avatar' === $action ) {
+				$result = ! $blocked || $has ? $this->store->set_blocked( $user_id, true ) : null;
+			} else {
+				$result = $blocked ? $this->store->set_blocked( $user_id, false ) : null;
+			}
+			if ( null === $result ) {
+				++$counts['skipped'];
+			} elseif ( is_wp_error( $result ) ) {
+				++$counts['failed'];
+			} else {
+				++$counts['done'];
+			}
+		}
+		return $counts;
+	}
+
+	/**
+	 * Let WordPress drop the bulk result arguments from the address after the notice is shown.
+	 *
+	 * @param array<int,string> $args Removable query arguments.
+	 * @return array<int,string>
+	 */
+	public function removable_bulk_args( $args ) {
+		return is_array( $args ) ? array_merge( $args, self::USERS_BULK_ARGS ) : $args;
+	}
+
+	/**
+	 * Report the result of an avatar bulk action on the site Users list.
+	 *
+	 * @return void
+	 */
+	public function users_bulk_notice() {
+		$screen = get_current_screen();
+		if ( ! $screen || 'users' !== $screen->id || ! current_user_can( 'manage_options' ) ) {
+			return;
+		}
+		// phpcs:disable WordPress.Security.NonceVerification.Recommended -- Read-only result values from a redirect.
+		$action  = isset( $_GET['zmai_bulk'] ) && is_string( $_GET['zmai_bulk'] ) ? sanitize_key( wp_unslash( $_GET['zmai_bulk'] ) ) : '';
+		$done    = isset( $_GET['zmai_count'] ) ? absint( wp_unslash( $_GET['zmai_count'] ) ) : 0;
+		$skipped = isset( $_GET['zmai_skipped'] ) ? absint( wp_unslash( $_GET['zmai_skipped'] ) ) : 0;
+		$failed  = isset( $_GET['zmai_failed'] ) ? absint( wp_unslash( $_GET['zmai_failed'] ) ) : 0;
+		// phpcs:enable WordPress.Security.NonceVerification.Recommended
+		if ( ! in_array( $action, self::USERS_BULK_ACTIONS, true ) ) {
+			return;
+		}
+		if ( 'zmai_remove_avatar' === $action ) {
+			/* translators: %s: number of users. */
+			$message = _n( 'Local avatar removed for %s user.', 'Local avatars removed for %s users.', $done, 'author-or-user-image' );
+		} elseif ( 'zmai_block_avatar' === $action ) {
+			/* translators: %s: number of users. */
+			$message = _n( 'Avatar uploads blocked for %s user. A local avatar they had was removed.', 'Avatar uploads blocked for %s users. Local avatars they had were removed.', $done, 'author-or-user-image' );
+		} else {
+			/* translators: %s: number of users. */
+			$message = _n( 'Avatar uploads allowed for %s user.', 'Avatar uploads allowed for %s users.', $done, 'author-or-user-image' );
+		}
+		if ( $done ) {
+			echo '<div class="notice notice-success is-dismissible"><p>' . esc_html( sprintf( $message, number_format_i18n( $done ) ) ) . '</p></div>';
+		}
+		if ( $skipped ) {
+			/* translators: %s: number of users. */
+			$message = _n( 'Nothing was changed for %s user: there was nothing to change, or you are not allowed to edit them.', 'Nothing was changed for %s users: there was nothing to change, or you are not allowed to edit them.', $skipped, 'author-or-user-image' );
+			echo '<div class="notice notice-warning is-dismissible"><p>' . esc_html( sprintf( $message, number_format_i18n( $skipped ) ) ) . '</p></div>';
+		}
+		if ( $failed ) {
+			/* translators: %s: number of users. */
+			$message = _n( 'The change did not complete for %s user. Avatar data may be busy. Please retry.', 'The change did not complete for %s users. Avatar data may be busy. Please retry.', $failed, 'author-or-user-image' );
+			echo '<div class="notice notice-error"><p>' . esc_html( sprintf( $message, number_format_i18n( $failed ) ) ) . '</p></div>';
+		}
 	}
 
 	/**

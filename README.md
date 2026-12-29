@@ -12,7 +12,7 @@ Use a local avatar or profile picture for registered WordPress users, with a sit
 - Square `zmai-avatar` (1x) and `zmai-avatar-2x` renditions stored as private Media Library attachments, with descriptive metadata stripped by default (retaining ICC color data). Avatar attachments are hidden from the Media Library unless `zmai_show_avatars_in_media_library` returns `true`.
 - A site default avatar and optional default avatars per role.
 - Local-only mode that never requests Gravatar and serves the role or site default, a bundled silhouette SVG, or SVG initials built from public display names.
-- A **Local Avatar** column and `Has local avatar` / `Avatar blocked` views on the core Users list.
+- A **Local Avatar** column, `Has local avatar` / `Avatar blocked` views, and bulk actions (remove avatar, block or allow uploads) on the core Users list.
 - Site-scoped REST API under `/wp-json/author-or-user-image/v1/` with capability, policy, rate-limit, and multisite membership enforcement (on multisite, REST self-service endpoints and WordPress Profile / Edit User screens require current-site membership, while the default "all users who can read" setting retains WordPress's `read` capability behavior on the dashboard page and front-end form).
 - Importer for local avatars from Simple Local Avatars, One User Avatar / WP User Avatar, WP User Avatars, and User Profile Picture / Metronet in admin and via WP-CLI (`wp zmai import`).
 - `wp zmai regenerate` to rebuild squares after the configured avatar size changes. Each avatar keeps its saved crop.
@@ -77,7 +77,7 @@ Only presentation attributes are honored; user/URL/default attributes are ignore
 - Release validation and packaging: see [docs/release-checklist.md](docs/release-checklist.md) and run:
   ```sh
   python3 tests/test-release-check.py
-  python3 tools/check-release.py --tag 3.6.1 --zip-output /tmp/author-or-user-image.zip
+  python3 tools/check-release.py --tag 3.6.2 --zip-output /tmp/author-or-user-image.zip
   ```
 - Disposable local WordPress test suites (PHP unit/integration, HTTP multipart, concurrency, REST, CLI, and Playwright E2E): see [tests/README.md](tests/README.md) and [tests/e2e/README.md](tests/e2e/README.md).
 - Lifecycle recovery documentation: [docs/lifecycle-recovery.md](docs/lifecycle-recovery.md).

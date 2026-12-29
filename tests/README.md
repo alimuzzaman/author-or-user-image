@@ -85,6 +85,9 @@ wp --path=/absolute/disposable/wordpress --require=/absolute/plugin/tests/candid
 wp --path=/absolute/disposable/wordpress --require=/absolute/plugin/tests/candidate-bootstrap.php eval-file /absolute/plugin/tests/release-340.php
 ```
 
+`release-362.php` covers the avatar bulk actions on the site Users list.
+`e2e/users-bulk.spec.js` runs them in a browser.
+
 `release-361.php` covers `wp zmai avatar block`, `unblock` and `blocked`. It
 and later release suites share `fixture-release.php`.
 

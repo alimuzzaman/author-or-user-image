@@ -4,7 +4,7 @@ Tags: local avatar, profile picture, gravatar alternative
 Requires at least: 6.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 3.6.1
+Stable tag: 3.6.2
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -23,7 +23,7 @@ Features include:
 * Optional default avatars per user role and a site-wide default avatar.
 * Optional local-only mode that never calls Gravatar, serving role/site defaults, a bundled neutral silhouette SVG, or local initials avatars derived from public display names.
 * Plugin-owned avatar attachments hidden from the Media Library by default (customizable with `zmai_show_avatars_in_media_library`).
-* Core Users list (`users.php`) Local Avatar status column and administrator filter views (`Has local avatar`, `Avatar blocked`).
+* Core Users list (`users.php`) Local Avatar status column, administrator filter views (`Has local avatar`, `Avatar blocked`), and bulk actions to remove avatars or block and allow uploads.
 * Administrator controls to manage or block individual users on Edit User and `Users > Avatar Management`, plus read-only lifecycle lock diagnostics under Settings.
 * A WordPress REST API (`author-or-user-image/v1`) for authenticated avatar, role-default, block-list, bulk, and settings management.
 * An importer for avatars from Simple Local Avatars, One User Avatar, WP User Avatar, WP User Avatars, and User Profile Picture / Metronet, available in admin and via WP-CLI (`wp zmai import`).
@@ -203,6 +203,10 @@ Gravatar's privacy policy: https://automattic.com/privacy/
 
 == Upgrade Notice ==
 
+= 3.6.2 =
+
+Adds bulk actions to the Users list: remove local avatars, block avatar uploads, or allow them again for the selected users.
+
 = 3.6.1 =
 
 Adds `wp zmai avatar block`, `unblock` and `blocked`, so avatar uploads can be disabled for a user from the command line.
@@ -248,6 +252,12 @@ Fixes privacy erasure and avatar cleanup during user deletion. Release metadata 
 Major security and standards rewrite. Existing settings and legacy JPG avatars are migrated automatically and remain available as fallbacks.
 
 == Changelog ==
+
+= 3.6.2 =
+
+* Added three bulk actions to **Users > All Users** for administrators: **Remove local avatar**, **Block avatar uploads and remove local avatar** and **Allow avatar uploads**. They do the same as the actions on **Users > Avatar Management**, without leaving the Users list.
+* A notice reports how many users were changed, how many were skipped because there was nothing to change or you may not edit them, and how many could not be changed because their avatar data was busy.
+* The bulk actions are not added to the network Users list. On a network they are offered to users who can manage network users, because WordPress lets nobody else edit another user there.
 
 = 3.6.1 =
 
