@@ -76,6 +76,7 @@ final class CLI {
 		\WP_CLI::add_command( 'zmai avatar block', array( self::$instance, 'avatar_block' ) );
 		\WP_CLI::add_command( 'zmai avatar unblock', array( self::$instance, 'avatar_unblock' ) );
 		\WP_CLI::add_command( 'zmai avatar blocked', array( self::$instance, 'avatar_blocked' ) );
+		\WP_CLI::add_command( 'zmai avatar import-csv', array( self::$instance, 'avatar_import_csv' ) );
 		\WP_CLI::add_command( 'zmai settings list', array( self::$instance, 'settings_list' ) );
 		\WP_CLI::add_command( 'zmai settings set', array( self::$instance, 'settings_set' ) );
 		\WP_CLI::add_command( 'zmai status', array( self::$instance, 'status' ) );
@@ -1181,6 +1182,187 @@ final class CLI {
 	}
 
 	/**
+	 * Set the avatars of many users from a CSV file of users and image files.
+	 *
+	 * Each line holds a user (ID, login or email address) and the path of an image file on this
+	 * server, separated by a comma. Write "login:" before a login that could be read as
+	 * something else, such as one made of digits only: "login:12345" is the user with the login
+	 * 12345, not the user with that ID. A first line of "user,file" is skipped. Every image goes
+	 * through the same checks as "wp zmai avatar set" and replaces the avatar the user has.
+	 * A line that cannot be used is reported and the run goes on with the next one.
+	 *
+	 * ## OPTIONS
+	 *
+	 * <file>
+	 * : Path of the CSV file, up to 2 MB.
+	 *
+	 * [--base-dir=<dir>]
+	 * : Folder that relative image paths start from. Default: the folder of the CSV file.
+	 *
+	 * [--skip-existing]
+	 * : Leave users alone who already have an avatar, including one from before version 3.0.
+	 *
+	 * [--dry-run]
+	 * : Check users and files and report what would happen. Stores nothing. The check covers
+	 * the file type, size and dimensions; an image can still be refused when it is stored,
+	 * for example a CMYK JPEG on a server that cannot convert it.
+	 *
+	 * [--format=<format>]
+	 * : Output format (table, json). Default: table.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp zmai avatar import-csv /srv/photos/staff.csv --dry-run
+	 *     wp zmai avatar import-csv /srv/photos/staff.csv --skip-existing
+	 *
+	 * @param array $args       Positional arguments.
+	 * @param array $assoc_args Associative options.
+	 * @return void
+	 */
+	public function avatar_import_csv( $args, $assoc_args ) {
+		$format   = $this->avatar_format( $assoc_args, array( 'table', 'json' ) );
+		$dry_run  = (bool) \WP_CLI\Utils\get_flag_value( $assoc_args, 'dry-run', false );
+		$skip_set = (bool) \WP_CLI\Utils\get_flag_value( $assoc_args, 'skip-existing', false );
+		$csv      = isset( $args[0] ) && is_string( $args[0] ) ? $args[0] : '';
+		if ( '' === $csv || false !== strpos( $csv, '://' ) || ! is_file( $csv ) || ! is_readable( $csv ) ) {
+			\WP_CLI::error( 'Provide the path of a readable CSV file.' );
+		}
+		if ( filesize( $csv ) > 2 * MB_IN_BYTES ) {
+			\WP_CLI::error( 'The CSV file is larger than 2 MB. Split it into smaller files.' );
+		}
+		$base = \WP_CLI\Utils\get_flag_value( $assoc_args, 'base-dir', dirname( (string) realpath( $csv ) ) );
+		if ( ! is_string( $base ) || '' === $base || false !== strpos( $base, '://' ) || ! is_dir( $base ) ) {
+			\WP_CLI::error( 'Provide an existing folder for --base-dir.' );
+		}
+		$base = untrailingslashit( $base );
+
+		$handle = fopen( $csv, 'rb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Streams an operator-supplied local file line by line.
+		if ( ! $handle ) {
+			\WP_CLI::error( 'The CSV file could not be opened.' );
+		}
+		$report = array(
+			'dry_run'  => $dry_run,
+			'lines'    => 0,
+			'set'      => 0,
+			'skipped'  => 0,
+			'failed'   => 0,
+			'failures' => array(),
+		);
+		$seen   = array();
+		$number = 0;
+		// A byte order mark in front of a quoted first field would hide the quote from the parser.
+		if ( "\xEF\xBB\xBF" !== fread( $handle, 3 ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread -- Reads the first three bytes of the stream opened above.
+			rewind( $handle );
+		}
+		$fail = static function ( $line, $user, $reason ) use ( &$report ) {
+			++$report['failed'];
+			if ( count( $report['failures'] ) < 200 ) {
+				$report['failures'][] = array(
+					'line'   => $line,
+					'user'   => $user,
+					'reason' => $reason,
+				);
+			}
+		};
+		while ( true ) {
+			$row = fgetcsv( $handle, 0, ',', '"', '\\' );
+			if ( false === $row ) {
+				break;
+			}
+			++$number;
+			$typed = array_map( 'strval', (array) $row );
+			$row   = array_map( 'trim', $typed );
+			if ( 0 === $number % 100 && function_exists( 'wp_cache_flush_runtime' ) ) {
+				// Keep memory flat on a long file.
+				wp_cache_flush_runtime();
+			}
+			if ( array( '' ) === $row || array() === $row ) {
+				continue;
+			}
+			if ( 1 === $number && isset( $row[1] ) && 'user' === strtolower( $row[0] ) && 'file' === strtolower( $row[1] ) ) {
+				continue;
+			}
+			++$report['lines'];
+			$wanted = $row[0];
+			$path   = isset( $row[1] ) ? $row[1] : '';
+			if ( '' === $wanted || '' === $path ) {
+				$fail( $number, $wanted, 'The line needs a user and a file.' );
+				continue;
+			}
+			$user = $this->find_user( $wanted );
+			if ( ! $user ) {
+				$fail( $number, $wanted, 'No user of this site matches.' );
+				continue;
+			}
+			if ( isset( $seen[ $user->ID ] ) ) {
+				$fail( $number, $wanted, sprintf( 'The same user is on line %d.', $seen[ $user->ID ] ) );
+				continue;
+			}
+			$seen[ $user->ID ] = $number;
+			if ( false !== strpos( $path, '://' ) ) {
+				$fail( $number, $wanted, 'The file must be a path on this server.' );
+				continue;
+			}
+			// Spaces around a path are dropped, unless a file has exactly the name that was written.
+			$exact = isset( $typed[1] ) && $typed[1] !== $path ? ( path_is_absolute( $typed[1] ) ? $typed[1] : $base . '/' . $typed[1] ) : '';
+			if ( ! path_is_absolute( $path ) ) {
+				$path = $base . '/' . $path;
+			}
+			if ( '' !== $exact && is_file( $exact ) ) {
+				$path = $exact;
+			}
+			Image_Store::reset_request_cache();
+			if ( $this->store->is_blocked( $user->ID ) ) {
+				$fail( $number, $wanted, 'Avatar uploads are disabled for this account.' );
+				continue;
+			}
+			if ( $skip_set && $this->store->has_avatar( $user->ID ) ) {
+				++$report['skipped'];
+				continue;
+			}
+			if ( $dry_run ) {
+				$checked = Image_Processor::validate_local_image( $path, wp_basename( $path ) );
+				if ( is_wp_error( $checked ) ) {
+					$fail( $number, $wanted, $checked->get_error_message() );
+				} elseif ( 'image/jpeg' === $checked['type'] && ! function_exists( 'exif_read_data' ) ) {
+					// The real run refuses a JPEG on a server without EXIF support.
+					$fail( $number, $wanted, __( 'JPEG processing requires server EXIF support.', 'author-or-user-image' ) );
+				} else {
+					++$report['set'];
+				}
+				continue;
+			}
+			$result = $this->store->save_local_file( $path, $user->ID );
+			if ( is_wp_error( $result ) ) {
+				$fail( $number, $wanted, $result->get_error_message() );
+				continue;
+			}
+			++$report['set'];
+		}
+		fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Closes the stream opened above.
+		Image_Store::reset_request_cache();
+
+		if ( 'json' === $format ) {
+			\WP_CLI::line( (string) wp_json_encode( $report ) );
+		} else {
+			$summary = $report;
+			unset( $summary['failures'] );
+			$summary['dry_run'] = $dry_run ? 'yes' : 'no';
+			\WP_CLI\Utils\format_items( 'table', array( $summary ), array_keys( $summary ) );
+			if ( $report['failures'] ) {
+				\WP_CLI\Utils\format_items( 'table', $report['failures'], array( 'line', 'user', 'reason' ) );
+			}
+		}
+		if ( 0 === $report['lines'] ) {
+			\WP_CLI::error( 'The CSV file holds no lines with a user and a file.' );
+		}
+		if ( $report['failed'] ) {
+			\WP_CLI::error( sprintf( '%d of %d lines could not be used.', $report['failed'], $report['lines'] ) );
+		}
+		$this->avatar_success( $format, $dry_run ? 'Dry run completed. Nothing was stored.' : sprintf( 'Avatars set for %d users.', $report['set'] ) );
+	}
+
+	/**
 	 * Copy Gravatar images into this site as local avatars.
 	 *
 	 * This is the only command that contacts an external service. For every selected user who
@@ -1398,18 +1580,38 @@ final class CLI {
 	 * @return \WP_User
 	 */
 	private function avatar_user( $value ) {
+		$user = $this->find_user( $value );
+		if ( ! $user ) {
+			\WP_CLI::error( 'No user of this site matches that ID, login or email address.' );
+		}
+		return $user;
+	}
+
+	/**
+	 * Find a user of the current site by ID, login or email address.
+	 *
+	 * "login:" in front forces a login match, for a login made of digits only or one that looks
+	 * like an email address of somebody else.
+	 *
+	 * @param mixed $value ID, login or email address.
+	 * @return \WP_User|false
+	 */
+	private function find_user( $value ) {
 		$value = is_scalar( $value ) ? trim( (string) $value ) : '';
 		$user  = false;
+		if ( 0 === strpos( $value, 'login:' ) && strlen( $value ) > 6 ) {
+			$user = get_user_by( 'login', substr( $value, 6 ) );
+		}
+		if ( $user ) {
+			return ! is_multisite() || is_user_member_of_blog( $user->ID ) ? $user : false;
+		}
 		if ( 1 === preg_match( '/^[1-9][0-9]*$/D', $value ) ) {
 			$user = get_user_by( 'id', (int) $value );
 		} elseif ( '' !== $value ) {
 			$user = is_email( $value ) ? get_user_by( 'email', $value ) : false;
 			$user = $user ? $user : get_user_by( 'login', $value );
 		}
-		if ( ! $user || ( is_multisite() && ! is_user_member_of_blog( $user->ID ) ) ) {
-			\WP_CLI::error( 'No user of this site matches that ID, login or email address.' );
-		}
-		return $user;
+		return $user && ( ! is_multisite() || is_user_member_of_blog( $user->ID ) ) ? $user : false;
 	}
 
 	/**

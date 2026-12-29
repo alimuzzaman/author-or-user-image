@@ -4,7 +4,7 @@ Tags: local avatar, profile picture, gravatar alternative
 Requires at least: 6.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 3.7.2
+Stable tag: 3.7.3
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -100,6 +100,10 @@ Insert the **Avatar upload** block in the block editor. On a Classic Editor page
 The form changes only the signed-in visitor's own avatar. Presentation options (`showPreview`, `previewSize`, `alignment`, and button or link labels) are supported, while attributes that choose a user, an attachment, a source URL, or the default avatar are ignored. Logged-out visitors see a log-in link. Blocked users, and users the upload setting excludes, see the reason instead of the form. The form posts directly to WordPress, so uploads and removals work with JavaScript turned off.
 
 Place the block or shortcode as standalone content. Nesting it inside another form is not supported, and some themes nest content that way.
+
+= How do I set avatars for many users at once? =
+
+Put the image files on the server and write a CSV file with one line per user: the user (ID, login or email address), a comma, and the path of the image. Run `wp zmai avatar import-csv staff.csv --dry-run` to check the file, then run it again without `--dry-run`. Relative image paths start from the folder of the CSV file. Add `--skip-existing` to leave users alone who already have an avatar. The image files are only read.
 
 = How do I show an avatar in a post or page? =
 
@@ -209,6 +213,10 @@ Gravatar's privacy policy: https://automattic.com/privacy/
 
 == Upgrade Notice ==
 
+= 3.7.3 =
+
+Adds `wp zmai avatar import-csv`, which sets the avatars of many users from a CSV file of users and image files.
+
 = 3.7.2 =
 
 Adds `wp zmai status`, a one-screen summary of the plugin on a site, and corrects the local-only field on the Site Health Info screen.
@@ -270,6 +278,15 @@ Fixes privacy erasure and avatar cleanup during user deletion. Release metadata 
 Major security and standards rewrite. Existing settings and legacy JPG avatars are migrated automatically and remain available as fallbacks.
 
 == Changelog ==
+
+= 3.7.3 =
+
+* Added `wp zmai avatar import-csv <file>`. Each line of the CSV file holds a user (ID, login or email address) and the path of an image file on the server. Every image goes through the same checks as `wp zmai avatar set`.
+* `--dry-run` checks the users and files and stores nothing. It checks the type, size and dimensions of each image; an image can still be refused when it is stored, for example a CMYK JPEG on a server that cannot convert it. `--skip-existing` leaves users alone who already have an avatar. `--base-dir` sets the folder that relative image paths start from; the default is the folder of the CSV file.
+* A line that cannot be used is reported with its line number and reason, and the run goes on with the next line. The command exits with an error when any line failed.
+* In the CSV file, `login:` in front of a name forces a login match. Use it for a login made of digits only, which is otherwise read as a user ID.
+* `--skip-existing` also leaves users alone who have a picture from before version 3.0, and `--dry-run` reports a JPEG that the server could not process.
+* With `--format=json` the output is the JSON document alone.
 
 = 3.7.2 =
 
