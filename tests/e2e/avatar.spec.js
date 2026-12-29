@@ -81,9 +81,8 @@ test('invalid file type shows an error and preserves the existing avatar', async
 test('image over 8 MiB shows the upload-limit error and preserves avatar', async ({page}) => {
   await login(page);
   const original = await upload(page);
-  // Valid PNG with trailing padding: size rejection runs before image decoding.
-  const png = fs.readFileSync(path.join(__dirname,'fixtures','maya.png'));
-  const bytes = Buffer.concat([png,Buffer.alloc(8*1024*1024+1-png.length)]);
+  // Not an image the browser can read, so the crop picker cannot shrink it: the server's size check answers.
+  const bytes = Buffer.alloc(8*1024*1024+1);
   await page.locator('#user_avatar').setInputFiles({name:'oversize.png',mimeType:'image/png',buffer:bytes});
   await page.locator('#user_avatar').locator('..').getByRole('button',{name:'Upload image',exact:true}).click();
   await expect(page.locator('.notice-error')).toContainText('upload limit');

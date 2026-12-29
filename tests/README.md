@@ -64,6 +64,7 @@ wp --path=/absolute/disposable/wordpress --require=/absolute/plugin/tests/candid
 wp --path=/absolute/disposable/wordpress --require=/absolute/plugin/tests/candidate-bootstrap.php eval-file /absolute/plugin/tests/review-import-fixes.php
 wp --path=/absolute/disposable/wordpress --require=/absolute/plugin/tests/candidate-bootstrap.php eval-file /absolute/plugin/tests/admin-review-fixes.php
 node /absolute/plugin/tests/import-controls.js
+node /absolute/plugin/tests/crop-picker-shrink.test.js
 ```
 
 These cover scoped JPEG output-format pinning, offload/recompression URL

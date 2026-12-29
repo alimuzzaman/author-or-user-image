@@ -32,6 +32,13 @@ final class Front_End {
 	private $policy;
 
 	/**
+	 * Whether the crop picker settings were added to the page.
+	 *
+	 * @var bool
+	 */
+	private $crop_settings_added = false;
+
+	/**
 	 * Register integration hooks.
 	 *
 	 * @param Image_Store $store Avatar storage.
@@ -44,6 +51,28 @@ final class Front_End {
 	}
 
 	/**
+	 * Labels and upload limits for the crop picker script.
+	 *
+	 * The limits let the script replace a photo the server would refuse with a smaller copy
+	 * before it is sent. The server checks every upload again.
+	 *
+	 * @return array<string,string|int>
+	 */
+	public static function crop_picker_settings() {
+		return array(
+			'heading'       => __( 'Adjust square crop', 'author-or-user-image' ),
+			'instructions'  => __( 'Click, drag, or use arrow keys to choose the focal point.', 'author-or-user-image' ),
+			'zoomLabel'     => __( 'Zoom', 'author-or-user-image' ),
+			'resetLabel'    => __( 'Reset to center', 'author-or-user-image' ),
+			'previewLabel'  => __( 'Square preview', 'author-or-user-image' ),
+			/* translators: 1: width in pixels, 2: height in pixels. */
+			'resizedNotice' => __( 'This photo is larger than the site accepts. A smaller copy (%1$s × %2$s pixels) will be uploaded instead.', 'author-or-user-image' ),
+			'maxDimension'  => Image_Processor::MAX_DIMENSION,
+			'maxBytes'      => min( (int) wp_max_upload_size(), Image_Processor::MAX_FILE_SIZE ),
+		);
+	}
+
+	/**
 	 * Register metadata, the editor placeholder and shared stylesheet.
 	 *
 	 * @return void
@@ -51,17 +80,6 @@ final class Front_End {
 	public function register() {
 		wp_register_style( 'zmai-front-end', ZMAI_URL . 'assets/css/front-end.css', array(), ZMAI_VERSION );
 		wp_register_script( 'zmai-crop-picker', ZMAI_URL . 'assets/js/crop-picker.js', array(), ZMAI_VERSION, true );
-		wp_localize_script(
-			'zmai-crop-picker',
-			'zmaiCropPicker',
-			array(
-				'heading'      => __( 'Adjust square crop', 'author-or-user-image' ),
-				'instructions' => __( 'Click, drag, or use arrow keys to choose the focal point.', 'author-or-user-image' ),
-				'zoomLabel'    => __( 'Zoom', 'author-or-user-image' ),
-				'resetLabel'   => __( 'Reset to center', 'author-or-user-image' ),
-				'previewLabel' => __( 'Square preview', 'author-or-user-image' ),
-			)
-		);
 		wp_register_script( 'zmai-avatar-upload-editor', ZMAI_URL . 'assets/js/avatar-upload-editor.js', array( 'wp-blocks', 'wp-element', 'wp-block-editor', 'wp-components', 'wp-i18n', 'wp-server-side-render' ), ZMAI_VERSION, true );
 		wp_set_script_translations( 'zmai-avatar-upload-editor', 'author-or-user-image' );
 		register_block_type( ZMAI_PATH . 'blocks/avatar-upload', array( 'render_callback' => array( $this, 'render_form' ) ) );
@@ -349,6 +367,13 @@ final class Front_End {
 			$can_upload   = ! $blocked && $this->policy->can_upload( $user_id );
 			if ( $can_upload ) {
 				wp_enqueue_script( 'zmai-crop-picker' );
+				// The settings are added here, not when the script is registered: the upload limit
+				// can be costly to work out on a network with a space quota, and most page views
+				// show no upload form.
+				if ( ! $this->crop_settings_added ) {
+					$this->crop_settings_added = true;
+					wp_localize_script( 'zmai-crop-picker', 'zmaiCropPicker', self::crop_picker_settings() );
+				}
 			}
 			$action = add_query_arg(
 				array(

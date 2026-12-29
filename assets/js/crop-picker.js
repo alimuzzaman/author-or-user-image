@@ -9,6 +9,184 @@
 		previewLabel: 'Square preview'
 	};
 
+	var LIMITS = {
+		maxDimension: Number(LABELS.maxDimension) || 0,
+		maxBytes: Number(LABELS.maxBytes) || 0
+	};
+	// Longest side of the smaller copy, tried in order until one fits the byte limit.
+	var SHRINK_SIDES = [2048, 1024];
+
+	/**
+	 * Sizes to try for a photo the server would refuse. Empty when the photo is within the limits.
+	 */
+	function shrinkPlan(width, height, bytes, limits) {
+		var plan = [];
+		if (!(width >= 1) || !(height >= 1) || !limits) {
+			return plan;
+		}
+		var tooWide = limits.maxDimension > 0 && (width > limits.maxDimension || height > limits.maxDimension);
+		var tooHeavy = limits.maxBytes > 0 && bytes > limits.maxBytes;
+		if (!tooWide && !tooHeavy) {
+			return plan;
+		}
+		for (var i = 0; i < SHRINK_SIDES.length; i += 1) {
+			var scale = Math.min(1, SHRINK_SIDES[i] / Math.max(width, height));
+			var size = {
+				width: Math.max(1, Math.round(width * scale)),
+				height: Math.max(1, Math.round(height * scale))
+			};
+			var last = plan[plan.length - 1];
+			if (!last || last.width !== size.width || last.height !== size.height) {
+				plan.push(size);
+			}
+		}
+		return plan;
+	}
+
+	/**
+	 * Whether the first bytes of a file show, beyond doubt, an image with a single frame.
+	 *
+	 * A canvas keeps only one frame, so a shrunk animation would reach the server as a still
+	 * image and be accepted, although the server refuses animations. Only a file that is known
+	 * to be still is shrunk; anything animated or unclear is left for the server to judge.
+	 *
+	 * PNG: an "acTL" chunk before the first "IDAT" chunk marks an animation. WebP: the first
+	 * chunk is "VP8 " or "VP8L" for a simple still image, or "VP8X" with an animation flag.
+	 */
+	function knownStill(bytes, type) {
+		function tag(offset) {
+			return String.fromCharCode(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]);
+		}
+		if (type === 'image/jpeg') {
+			return true;
+		}
+		if (type === 'image/png') {
+			var offset = 8;
+			while (offset + 8 <= bytes.length) {
+				var length = ((bytes[offset] << 24) | (bytes[offset + 1] << 16) | (bytes[offset + 2] << 8) | bytes[offset + 3]) >>> 0;
+				var chunk = tag(offset + 4);
+				if (chunk === 'IDAT') {
+					return true;
+				}
+				if (chunk === 'acTL' || chunk === 'IEND') {
+					return false;
+				}
+				offset += 12 + length;
+			}
+			return false;
+		}
+		if (type === 'image/webp') {
+			if (bytes.length < 21 || tag(0) !== 'RIFF' || tag(8) !== 'WEBP') {
+				return false;
+			}
+			var first = tag(12);
+			if (first === 'VP8 ' || first === 'VP8L') {
+				return true;
+			}
+			// Bit 1 of the VP8X flags byte is the animation flag.
+			return first === 'VP8X' && (bytes[20] & 2) === 0;
+		}
+		return false;
+	}
+
+	/**
+	 * Replace the chosen file with a smaller copy drawn from the decoded image. The copy keeps the
+	 * file name, type and proportions, so the crop fractions stay valid. Any failure leaves the
+	 * original in place for the server to judge. finished() is called once, when no more work is
+	 * pending, whatever the outcome.
+	 */
+	function shrinkSelection(fileInput, file, image, done, finished) {
+		var ended = false;
+		function end() {
+			if (!ended) {
+				ended = true;
+				finished();
+			}
+		}
+		var plan = shrinkPlan(image.naturalWidth, image.naturalHeight, file.size, LIMITS);
+		if (!plan.length || typeof File !== 'function' || typeof DataTransfer !== 'function') {
+			end();
+			return;
+		}
+		var canvas = document.createElement('canvas');
+		if (!canvas.getContext || !canvas.toBlob) {
+			end();
+			return;
+		}
+		function attempt(index) {
+			if (index >= plan.length || !fileInput.files || fileInput.files[0] !== file) {
+				end();
+				return;
+			}
+			var size = plan[index];
+			try {
+				canvas.width = size.width;
+				canvas.height = size.height;
+				var context = canvas.getContext('2d');
+				if (!context) {
+					end();
+					return;
+				}
+				context.drawImage(image, 0, 0, size.width, size.height);
+				canvas.toBlob(function (blob) {
+					if (!blob || blob.type !== file.type || blob.size < 1) {
+						end();
+						return;
+					}
+					if (LIMITS.maxBytes > 0 && blob.size > LIMITS.maxBytes) {
+						attempt(index + 1);
+						return;
+					}
+					if (!fileInput.files || fileInput.files[0] !== file) {
+						end();
+						return;
+					}
+					try {
+						var transfer = new DataTransfer();
+						transfer.items.add(new File([blob], file.name, { type: file.type, lastModified: file.lastModified }));
+						fileInput.files = transfer.files;
+					} catch (e) {
+						end();
+						return;
+					}
+					if (fileInput.files && fileInput.files[0] && fileInput.files[0] !== file) {
+						done(size);
+					}
+					end();
+				}, file.type, 0.9);
+			} catch (e) {
+				// A canvas that cannot be drawn or read leaves the original file in place.
+				end();
+			}
+		}
+		if (file.type === 'image/jpeg') {
+			attempt(0);
+			return;
+		}
+		if (typeof file.slice !== 'function' || typeof FileReader !== 'function') {
+			end();
+			return;
+		}
+		// What tells a still image from an animation sits before the image data; one megabyte
+		// covers any sane header.
+		var reader = new FileReader();
+		reader.onload = function () {
+			var still = false;
+			try {
+				still = knownStill(new Uint8Array(reader.result), file.type);
+			} catch (e) {
+				still = false;
+			}
+			if (!still) {
+				end();
+				return;
+			}
+			attempt(0);
+		};
+		reader.onerror = end;
+		reader.readAsArrayBuffer(file.slice(0, 1048576));
+	}
+
 	function clamp(value, min, max) {
 		return Math.min(max, Math.max(min, value));
 	}
@@ -37,8 +215,49 @@
 			naturalWidth: 0,
 			naturalHeight: 0,
 			objectUrl: '',
-			dragging: false
+			dragging: false,
+			pending: null
 		};
+
+		// While a chosen photo is still being decoded or shrunk, a submit is held back and sent
+		// again once the work has ended. Otherwise a quick click would upload the oversized
+		// original, which the server refuses.
+		var form = fileInput.form;
+		var heldSubmit = null;
+
+		function endPending(token) {
+			if (state.pending !== token) {
+				return;
+			}
+			state.pending = null;
+			if (!heldSubmit || !form) {
+				return;
+			}
+			var submitter = heldSubmit;
+			heldSubmit = null;
+			if (typeof form.requestSubmit === 'function') {
+				if (submitter === true) {
+					form.requestSubmit();
+				} else {
+					form.requestSubmit(submitter);
+				}
+			} else if (submitter !== true && typeof submitter.click === 'function') {
+				submitter.click();
+			} else {
+				form.submit();
+			}
+		}
+
+		if (form) {
+			form.addEventListener('submit', function (event) {
+				if (!state.pending) {
+					return;
+				}
+				event.preventDefault();
+				event.stopImmediatePropagation();
+				heldSubmit = event.submitter || true;
+			}, true);
+		}
 
 		var stage = null;
 		var sourceImg = null;
@@ -148,7 +367,7 @@
 			renderGeometry();
 		}
 
-		function buildUi(url) {
+		function buildUi(url, file, token) {
 			while (mount.firstChild) {
 				mount.removeChild(mount.firstChild);
 			}
@@ -240,19 +459,40 @@
 			mount.appendChild(layout);
 
 			sourceImg.addEventListener('load', function () {
+				if (state.selection !== token) {
+					// Another file was chosen in the meantime; this picture is no longer shown.
+					return;
+				}
 				state.naturalWidth = sourceImg.naturalWidth || 0;
 				state.naturalHeight = sourceImg.naturalHeight || 0;
 				if (!state.naturalWidth || !state.naturalHeight) {
 					resetUi();
+					endPending(token);
 					return;
 				}
 				mount.hidden = false;
 				renderGeometry();
+				shrinkSelection(fileInput, file, sourceImg, function (size) {
+					if (!LABELS.resizedNotice || !sourceImg) {
+						return;
+					}
+					var note = document.createElement('p');
+					note.className = 'description zmai-crop-resized';
+					note.setAttribute('role', 'status');
+					note.textContent = String(LABELS.resizedNotice).replace('%1$s', size.width).replace('%2$s', size.height);
+					mount.appendChild(note);
+				}, function () {
+					endPending(token);
+				});
 			});
 
 			sourceImg.addEventListener('error', function () {
+				if (state.selection !== token) {
+					return;
+				}
 				// Never block native submission so server-side validation handles non-image files.
 				resetUi();
+				endPending(token);
 			});
 
 			stage.addEventListener('pointerdown', function (event) {
@@ -319,16 +559,26 @@
 
 		fileInput.addEventListener('change', function () {
 			resetUi();
+			state.selection = null;
+			// A submit that waited for the earlier photo is dropped: the user chose again and
+			// must be able to look at the new photo before it is sent.
+			heldSubmit = null;
 			var file = fileInput.files && fileInput.files[0];
-			if (!file || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
-				return;
-			}
 			var allowed = { 'image/jpeg': true, 'image/png': true, 'image/webp': true };
-			if (file.type && !allowed[file.type]) {
+			if (!file || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function' || (file.type && !allowed[file.type])) {
+				// Nothing to prepare, so nothing holds the form any longer.
+				state.pending = null;
 				return;
 			}
 			state.objectUrl = URL.createObjectURL(file);
-			buildUi(state.objectUrl);
+			var token = {};
+			state.selection = token;
+			state.pending = token;
+			// A decode that never reports back must not hold the form for good.
+			window.setTimeout(function () {
+				endPending(token);
+			}, 15000);
+			buildUi(state.objectUrl, file, token);
 		});
 
 		window.addEventListener('pagehide', revokeObjectUrl);
@@ -340,4 +590,8 @@
 			initPicker(inputs[i]);
 		}
 	});
+
+	if (typeof module !== 'undefined' && module.exports) {
+		module.exports = { shrinkPlan: shrinkPlan, knownStill: knownStill };
+	}
 })();
