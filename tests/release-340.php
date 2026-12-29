@@ -288,7 +288,9 @@ try {
 	$expect( 'private' === $status( $attachment ) && ZMAI_VERSION === $data_version(), 'wp zmai upgrade made the attachment private and recorded the version' );
 	$again  = $run_cli( array( 'zmai', 'upgrade', '--format=json' ) );
 	$report = $json_line( $again['stdout'] );
-	$expect( 0 === $again['code'] && 0 === ( $report['passes'] ?? null ) && false !== strpos( $again['stdout'], 'already up to date' ), 'a second wp zmai upgrade does nothing and says so' );
+	$expect( 0 === $again['code'] && 0 === ( $report['passes'] ?? null ) && is_array( json_decode( trim( $again['stdout'] ), true ) ), 'a second wp zmai upgrade does nothing, and its JSON output is one document' );
+	$again = $run_cli( array( 'zmai', 'upgrade' ) );
+	$expect( 0 === $again['code'] && false !== strpos( $again['stdout'], 'already up to date' ), 'in table format a second wp zmai upgrade says the data was already up to date' );
 	$bad = $run_cli( array( 'zmai', 'upgrade', '--passes=0' ) );
 	$expect( 0 !== $bad['code'] && false !== strpos( $bad['stderr'], 'positive integer' ), 'wp zmai upgrade rejects a pass count of zero' );
 
