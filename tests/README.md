@@ -85,6 +85,9 @@ wp --path=/absolute/disposable/wordpress --require=/absolute/plugin/tests/candid
 wp --path=/absolute/disposable/wordpress --require=/absolute/plugin/tests/candidate-bootstrap.php eval-file /absolute/plugin/tests/release-340.php
 ```
 
+`release-377.php` covers the `zmai_avatar_saved`, `zmai_avatar_removed` and
+`zmai_avatar_block_changed` actions.
+
 `release-376.php` covers the search box on the Avatar Management tables.
 `e2e/users-search.spec.js` runs it in a browser.
 

@@ -4,7 +4,7 @@ Tags: local avatar, profile picture, gravatar alternative
 Requires at least: 6.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 3.7.6
+Stable tag: 3.7.7
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -104,6 +104,16 @@ Place the block or shortcode as standalone content. Nesting it inside another fo
 = How do I set avatars for many users at once? =
 
 Put the image files on the server and write a CSV file with one line per user: the user (ID, login or email address), a comma, and the path of the image. Run `wp zmai avatar import-csv staff.csv --dry-run` to check the file, then run it again without `--dry-run`. Relative image paths start from the folder of the CSV file. Add `--skip-existing` to leave users alone who already have an avatar. The image files are only read.
+
+= Can my code react when an avatar changes? =
+
+Yes. Three actions fire after the plugin has finished its own work:
+
+* `zmai_avatar_saved` with the user ID, the attachment ID and the source (`upload`, `file` or `import`), after a user's avatar was stored.
+* `zmai_avatar_removed` with the user ID, after a user's avatar was removed, also by disabling uploads for the user or by a personal data erasure. It does not fire when one avatar replaces another or when the account is deleted.
+* `zmai_avatar_block_changed` with the user ID and `true` or `false`, after uploads were disabled or allowed again for a user. When disabling uploads removes an avatar, `zmai_avatar_removed` fires first.
+
+For example, `add_action( 'zmai_avatar_saved', 'my_function', 10, 3 );` can clear a page cache for that author. The actions do not fire for the site default or the role defaults. An action fires only after the whole change succeeded: a removal that fails part-way fires nothing, also not when a later attempt finishes it. `zmai_avatar_saved` with the source `import` can fire while a bulk import is still running, so a listener should not start or change an import itself. A listener that itself removes an avatar or changes the block causes further actions, and those are delivered before the remaining ones of the first change, so read the current state instead of relying on the order of the actions.
 
 = How do I check that no avatar image is missing? =
 
@@ -221,6 +231,10 @@ Gravatar's privacy policy: https://automattic.com/privacy/
 
 == Upgrade Notice ==
 
+= 3.7.7 =
+
+Adds three actions for developers: `zmai_avatar_saved`, `zmai_avatar_removed` and `zmai_avatar_block_changed`.
+
 = 3.7.6 =
 
 Adds a search box to the user tables under Users > Avatar Management.
@@ -298,6 +312,14 @@ Fixes privacy erasure and avatar cleanup during user deletion. Release metadata 
 Major security and standards rewrite. Existing settings and legacy JPG avatars are migrated automatically and remain available as fallbacks.
 
 == Changelog ==
+
+= 3.7.7 =
+
+* Added the `zmai_avatar_saved` action. It fires after a user's avatar was stored and passes the user ID, the attachment ID and where the image came from: `upload`, `file` or `import`.
+* Added the `zmai_avatar_removed` action. It fires after a user's avatar was removed and passes the user ID. It also fires when disabling uploads or a personal data erasure removes the avatar. It does not fire when one avatar replaces another or when the user account is deleted.
+* Added the `zmai_avatar_block_changed` action. It fires after uploads were disabled or allowed again for a user and passes the user ID and the new state.
+* The actions fire after the plugin has finished its own work, so a listener can read or change the avatar. They do not fire for the site default or the role defaults.
+* A personal data erasure, which removes the avatar and allows uploads again, fires `zmai_avatar_removed` and `zmai_avatar_block_changed` as well.
 
 = 3.7.6 =
 

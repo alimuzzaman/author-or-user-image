@@ -70,8 +70,15 @@ wp_delete_file( $path );
 unset( $_FILES['zmai_review'] );
 
 // An identified read error after a write must still retain the recovery fence.
-$postwrite_fault = static function ( $sql ) {
-	return false !== strpos( $sql, 'SELECT meta_value' ) && false !== strpos( $sql, Image_Store::user_meta_key( Image_Store::BLOCKED_META ) ) ? 'SELECT zmai_missing_column FROM zmai_nonexistent_table' : $sql;
+// Since 3.7.7 the block state is also read once before the write, to know whether it changed;
+// that first read is let through, so the failure still lands after the write.
+$postwrite_seen  = 0;
+$postwrite_fault = static function ( $sql ) use ( &$postwrite_seen ) {
+	if ( false === strpos( $sql, 'SELECT meta_value' ) || false === strpos( $sql, Image_Store::user_meta_key( Image_Store::BLOCKED_META ) ) ) {
+		return $sql;
+	}
+	++$postwrite_seen;
+	return $postwrite_seen > 1 ? 'SELECT zmai_missing_column FROM zmai_nonexistent_table' : $sql;
 };
 $previous = $GLOBALS['wpdb']->suppress_errors( true );
 add_filter( 'query', $postwrite_fault );

@@ -171,7 +171,8 @@ final class Image_Store {
 		$field    = sanitize_key( $field );
 		$user_id  = absint( $user_id );
 		$by_admin = (bool) $by_admin;
-		return $this->with_owner_lock(
+
+		$result = $this->with_owner_lock(
 			$user_id,
 			function () use ( $field, $user_id, $by_admin, $crop ) {
 				$policy = new Upload_Policy( $this );
@@ -296,6 +297,23 @@ final class Image_Store {
 				return is_wp_error( $ready ) ? $this->rollback_unmapped( $attachment_id, $user_id, self::USER_META, self::DEFAULT_OPTION, $ready ) : $attachment_id;
 			}
 		);
+		if ( is_int( $result ) && $result > 0 && $user_id > 0 ) {
+			/**
+			 * Fires after a user's avatar was stored, once the plugin has finished its own work.
+			 *
+			 * It does not fire for the site default or a role default.
+			 *
+			 * @since 3.7.7
+			 *
+			 * @param int    $user_id       User whose avatar was stored.
+			 * @param int    $attachment_id The private attachment that holds the avatar.
+			 * @param string $source        "upload" for an image sent through a form or the REST API,
+			 *                              "file" for a file on the server (WP-CLI), "import" for an
+			 *                              avatar copied from another plugin or from Gravatar.
+			 */
+			do_action( 'zmai_avatar_saved', $user_id, $result, 'upload' );
+		}
+		return $result;
 	}
 
 	/**
@@ -478,7 +496,8 @@ final class Image_Store {
 			return $this->storage_error();
 		}
 		$user_id = (int) $user_id;
-		return $this->with_owner_lock(
+
+		$result = $this->with_owner_lock(
 			$user_id,
 			function () use ( $resolve_source, $user_id ) {
 				$state = $this->import_state( $user_id );
@@ -593,6 +612,11 @@ final class Image_Store {
 				);
 			}
 		);
+		if ( is_array( $result ) && isset( $result['status'], $result['attachment_id'] ) && 'imported' === $result['status'] && (int) $result['attachment_id'] > 0 ) {
+			/** This action is documented in includes/class-image-store.php */
+			do_action( 'zmai_avatar_saved', $user_id, (int) $result['attachment_id'], 'import' );
+		}
+		return $result;
 	}
 
 	/**
@@ -611,7 +635,8 @@ final class Image_Store {
 			return $this->storage_error();
 		}
 		$user_id = (int) $user_id;
-		return $this->with_owner_lock(
+
+		$result = $this->with_owner_lock(
 			$user_id,
 			function () use ( $path, $user_id ) {
 				$subject = $this->local_file_subject( $user_id );
@@ -714,6 +739,11 @@ final class Image_Store {
 				return is_wp_error( $ready ) ? $this->rollback_unmapped( $id, $user_id, self::USER_META, '', $ready ) : $id;
 			}
 		);
+		if ( is_int( $result ) && $result > 0 && $user_id > 0 ) {
+			/** This action is documented in includes/class-image-store.php */
+			do_action( 'zmai_avatar_saved', $user_id, $result, 'file' );
+		}
+		return $result;
 	}
 
 	/**
@@ -2259,12 +2289,58 @@ final class Image_Store {
 		if ( ! $user_id ) {
 			return $this->storage_error();
 		}
-		return $this->with_owner_lock(
+		$had    = false;
+		$result = $this->with_owner_lock(
 			$user_id,
-			function () use ( $user_id ) {
+			function () use ( $user_id, &$had ) {
+				$had = $this->has_stored_avatar( $user_id );
 				return $this->delete_avatar_locked( $user_id );
 			}
 		);
+		if ( $had && ! is_wp_error( $result ) ) {
+			/**
+			 * Fires after a user's avatar was removed and the user is left without one.
+			 *
+			 * It fires when the user or an administrator removes the avatar, when uploads are
+			 * disabled for the user, which removes it, and when the user's personal data is erased.
+			 * It does not fire when one avatar replaces another, when the user account is deleted,
+			 * or for the site and role defaults.
+			 *
+			 * @since 3.7.7
+			 *
+			 * @param int $user_id User whose avatar was removed.
+			 */
+			do_action( 'zmai_avatar_removed', $user_id );
+		}
+		return $result;
+	}
+
+	/**
+	 * Whether a user has an avatar that a removal would take away. Caller owns the mutex.
+	 *
+	 * @param int $user_id User ID.
+	 * @return bool
+	 */
+	private function has_stored_avatar( $user_id ) {
+		$explicit = $this->read_value( $user_id, self::USER_META, self::DEFAULT_OPTION );
+		if ( null !== $explicit ) {
+			if ( $this->validate_attachment_id( $explicit ) > 0 ) {
+				return true;
+			}
+			if ( '0' === (string) $explicit ) {
+				// A stored zero means the avatar was removed, and no older source is used then.
+				return false;
+			}
+			// An explicit choice hides the imported attachment, as in get_user_attachment_id().
+			// A picture from before 3.0 can still be shown, when the choice points at an
+			// attachment that no longer exists; has_avatar() answers the same way.
+		} elseif ( $this->validate_attachment_id( $this->read_value( $user_id, self::MIGRATED_USER_META, self::MIGRATED_DEFAULT_OPTION ) ) > 0 ) {
+			return true;
+		}
+		// The stored zero was ruled out above from the database; the cached copy of the user's
+		// meta, which may be older, is not asked again.
+		$path = $this->get_legacy_user_path( $user_id, true );
+		return is_string( $path ) && '' !== $path && is_file( $path );
 	}
 
 	/**
@@ -2346,16 +2422,22 @@ final class Image_Store {
 		if ( ! $user_id ) {
 			return $this->storage_error();
 		}
-		return $this->with_owner_lock(
+		$blocked = (bool) $blocked;
+		$was     = $blocked;
+		$had     = false;
+		$result  = $this->with_owner_lock(
 			$user_id,
-			function () use ( $user_id, $blocked ) {
+			function () use ( $user_id, $blocked, &$was, &$had ) {
+				$was    = (bool) $this->is_blocked_fresh( $user_id );
 				$result = $this->write_value( $user_id, self::BLOCKED_META, '', $blocked ? 1 : null );
 				if ( is_wp_error( $result ) ) {
 					return $result;
 				}
 				if ( $blocked ) {
+					$had    = $this->has_stored_avatar( $user_id );
 					$result = $this->delete_avatar_locked( $user_id );
 					if ( is_wp_error( $result ) ) {
+						$had = false;
 						return $result;
 					}
 				}
@@ -2363,6 +2445,28 @@ final class Image_Store {
 			},
 			true
 		);
+		// Fired only after the whole change went through: after a failure the block is half
+		// done and the owner lock may still be held, so a listener could not work on the avatar.
+		if ( $had && ! is_wp_error( $result ) ) {
+			/** This action is documented in includes/class-image-store.php */
+			do_action( 'zmai_avatar_removed', $user_id );
+		}
+		if ( ! is_wp_error( $result ) && $was !== $blocked ) {
+			/**
+			 * Fires after avatar uploads were disabled or allowed again for a user.
+			 *
+			 * It fires only when the setting changed. When uploads are disabled the user's avatar
+			 * is removed first, and "zmai_avatar_removed" fires before this action. A personal data
+			 * erasure allows uploads again and fires it with false.
+			 *
+			 * @since 3.7.7
+			 *
+			 * @param int  $user_id User the setting belongs to.
+			 * @param bool $blocked True when uploads are now disabled, false when allowed.
+			 */
+			do_action( 'zmai_avatar_block_changed', $user_id, $blocked );
+		}
+		return $result;
 	}
 
 	/**

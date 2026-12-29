@@ -54,13 +54,34 @@ final class User_Cleanup {
 		if ( ! $user_id ) {
 			return $this->store->storage_error();
 		}
-		return $this->store->get_lock()->with_owner_lock(
+		$had    = false;
+		$was    = false;
+		$result = $this->store->get_lock()->with_owner_lock(
 			$user_id,
-			function () use ( $user_id ) {
+			function () use ( $user_id, &$had, &$was ) {
+				Image_Store::reset_request_cache();
+				// Read again from the database: another request may have changed the avatar
+				// before this one got the lock.
+				wp_cache_delete( $user_id, 'user_meta' );
+				$had = $this->store->has_avatar( $user_id );
+				$was = (bool) $this->store->is_blocked_fresh( $user_id );
 				return $this->erase_user_data_locked( $user_id );
 			},
 			true
 		);
+		// A personal data erasure removes the avatar and lifts the block while the account stays,
+		// so listeners hear about it like about any other removal. Fired after the lock is released.
+		if ( ! is_wp_error( $result ) ) {
+			if ( $had ) {
+				/** This action is documented in includes/class-image-store.php */
+				do_action( 'zmai_avatar_removed', $user_id );
+			}
+			if ( $was ) {
+				/** This action is documented in includes/class-image-store.php */
+				do_action( 'zmai_avatar_block_changed', $user_id, false );
+			}
+		}
+		return $result;
 	}
 
 	/**
