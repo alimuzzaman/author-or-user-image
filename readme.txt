@@ -4,7 +4,7 @@ Tags: local avatar, profile picture, gravatar alternative
 Requires at least: 6.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 3.7.4
+Stable tag: 3.7.5
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -104,6 +104,10 @@ Place the block or shortcode as standalone content. Nesting it inside another fo
 = How do I set avatars for many users at once? =
 
 Put the image files on the server and write a CSV file with one line per user: the user (ID, login or email address), a comma, and the path of the image. Run `wp zmai avatar import-csv staff.csv --dry-run` to check the file, then run it again without `--dry-run`. Relative image paths start from the folder of the CSV file. Add `--skip-existing` to leave users alone who already have an avatar. The image files are only read.
+
+= How do I check that no avatar image is missing? =
+
+Run `wp zmai avatar verify`. It lists every avatar whose image file is missing or unreadable, or whose square copies are missing or the wrong size, for example after a restore or a move between servers. `wp zmai avatar verify --fix` rebuilds the square copies. An avatar whose stored image is gone cannot be rebuilt; set it again or remove it.
 
 = How do I back up avatars or move them to another site? =
 
@@ -217,6 +221,10 @@ Gravatar's privacy policy: https://automattic.com/privacy/
 
 == Upgrade Notice ==
 
+= 3.7.5 =
+
+Adds `wp zmai avatar verify`, which checks that every stored avatar still has its image file and its square copies, and can rebuild the copies.
+
 = 3.7.4 =
 
 Adds `wp zmai avatar export`, which copies the avatar images of a site into a folder for a backup or a move to another site.
@@ -286,6 +294,17 @@ Fixes privacy erasure and avatar cleanup during user deletion. Release metadata 
 Major security and standards rewrite. Existing settings and legacy JPG avatars are migrated automatically and remain available as fallbacks.
 
 == Changelog ==
+
+= 3.7.5 =
+
+* Added `wp zmai avatar verify`. It checks the site default, the role defaults and the avatar of every user, and lists the ones whose image file is missing, can no longer be read, or whose square copies are missing or the wrong size. It exits with an error when it finds a problem, so it can be used in a monitoring script.
+* `wp zmai avatar verify --fix` rebuilds the square copies where the stored image is intact. It never removes or replaces an avatar.
+* `--all` lists the healthy avatars too, and `--format=count` prints the number of avatars with a problem.
+* A new state `missing_attachment` reports an avatar, site default or role default that points to a media item which no longer exists.
+* The state `not_avatar` reports one that points to a media item which exists but is not an image the plugin stored for that owner. `--fix` leaves it alone.
+* The state `blocked_leftover` reports a user for whom uploads are disabled while an avatar is still stored. Running `wp zmai avatar block` for that user again removes it.
+* An image larger than the upload limit of the command-line PHP is reported as `unchecked` with a warning, not as damaged.
+* A run in which avatars were busy or could not be checked ends with exit code 2, also with `--format=count`. The `--fix` hint only appears when `--fix` could repair something, and `--format=json` and `--format=csv` print the data alone.
 
 = 3.7.4 =
 

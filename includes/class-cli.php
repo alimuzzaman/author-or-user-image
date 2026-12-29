@@ -78,6 +78,7 @@ final class CLI {
 		\WP_CLI::add_command( 'zmai avatar blocked', array( self::$instance, 'avatar_blocked' ) );
 		\WP_CLI::add_command( 'zmai avatar import-csv', array( self::$instance, 'avatar_import_csv' ) );
 		\WP_CLI::add_command( 'zmai avatar export', array( self::$instance, 'avatar_export' ) );
+		\WP_CLI::add_command( 'zmai avatar verify', array( self::$instance, 'avatar_verify' ) );
 		\WP_CLI::add_command( 'zmai settings list', array( self::$instance, 'settings_list' ) );
 		\WP_CLI::add_command( 'zmai settings set', array( self::$instance, 'settings_set' ) );
 		\WP_CLI::add_command( 'zmai status', array( self::$instance, 'status' ) );
@@ -1564,6 +1565,256 @@ final class CLI {
 			}
 		}
 		return array_values( array_unique( $public ) );
+	}
+
+	/**
+	 * Check that every stored avatar still has its image file and its square copies.
+	 *
+	 * Looks at the site default, the role defaults and the avatar of every user of this site,
+	 * and lists the ones with a problem. Nothing is changed unless --fix is given.
+	 *
+	 * The states are: "ok"; "needs_rebuild", the square copies are missing or do not match the
+	 * configured size; "missing_file", the stored image is gone from the uploads folder;
+	 * "damaged", the stored image can no longer be read as an image; "missing_attachment", the
+	 * avatar points to a media item that no longer exists; "not_avatar", the media item exists
+	 * but is not an image this plugin stored for that owner; "blocked_leftover", uploads are
+	 * disabled for the user but an avatar is still stored, which "wp zmai avatar block"
+	 * removes; "busy", another request was changing
+	 * the avatar; "unchecked", the image is larger than the upload limit of the command-line
+	 * PHP; and with --fix "fixed" or "fix_failed".
+	 *
+	 * The command ends with exit code 1 when an avatar has a problem and with 2 when the only
+	 * trouble is avatars that were busy or could not be checked.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--fix]
+	 * : Rebuild the square copies of avatars in the "needs_rebuild" state. A missing or damaged
+	 * image cannot be rebuilt; set the avatar again or remove it.
+	 *
+	 * [--all]
+	 * : List avatars that are fine as well.
+	 *
+	 * [--format=<format>]
+	 * : Output format (table, json, csv, count). "count" prints the number of avatars with a
+	 * problem. Default: table.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp zmai avatar verify
+	 *     wp zmai avatar verify --fix
+	 *
+	 * @param array $args       Positional arguments.
+	 * @param array $assoc_args Associative options.
+	 * @return void
+	 */
+	public function avatar_verify( $args, $assoc_args ) {
+		unset( $args );
+		$format = $this->avatar_format( $assoc_args, array( 'table', 'json', 'csv', 'count' ) );
+		$fix    = (bool) \WP_CLI\Utils\get_flag_value( $assoc_args, 'fix', false );
+		$all    = (bool) \WP_CLI\Utils\get_flag_value( $assoc_args, 'all', false );
+		$store  = $this->store;
+		$rows   = array();
+		$counts = array(
+			'checked'   => 0,
+			'problems'  => 0,
+			'busy'      => 0,
+			'unchecked' => 0,
+			'fixed'     => 0,
+		);
+		// Avatars a --fix run could repair; decides whether the closing message suggests it.
+		$rebuildable = 0;
+		$state       = static function ( $outcome ) {
+			if ( is_wp_error( $outcome ) ) {
+				$codes = array(
+					'zmai_busy'        => 'busy',
+					// The command-line PHP may allow smaller uploads than the web server does.
+					'zmai_upload_size' => 'unchecked',
+				);
+				return isset( $codes[ $outcome->get_error_code() ] ) ? $codes[ $outcome->get_error_code() ] : 'damaged';
+			}
+			$status = is_array( $outcome ) && isset( $outcome['status'] ) ? (string) $outcome['status'] : '';
+			$known  = array(
+				'skipped'          => 'ok',
+				'would_regenerate' => 'needs_rebuild',
+				'regenerated'      => 'fixed',
+				'missing_file'     => 'missing_file',
+				'none'             => 'none',
+			);
+			return isset( $known[ $status ] ) ? $known[ $status ] : 'damaged';
+		};
+		$record      = static function ( $owner, $user_id, $login, $attachment_id, $found ) use ( &$rows, &$counts, $all ) {
+			++$counts['checked'];
+			if ( in_array( $found, array( 'busy', 'unchecked', 'fixed' ), true ) ) {
+				++$counts[ $found ];
+			} elseif ( 'ok' !== $found ) {
+				++$counts['problems'];
+			}
+			if ( $all || 'ok' !== $found ) {
+				$rows[] = array(
+					'owner'         => $owner,
+					'user_id'       => (int) $user_id,
+					'user_login'    => (string) $login,
+					'attachment_id' => (int) $attachment_id,
+					'state'         => $found,
+				);
+			}
+		};
+		$check       = static function ( $owner, $user_id, $login, $attachment_id, $run, $current ) use ( $record, $state, $fix, &$rebuildable ) {
+			$found = $state( $run( true ) );
+			if ( 'none' === $found ) {
+				Image_Store::reset_request_cache();
+				if ( $user_id ) {
+					wp_cache_delete( (int) $user_id, 'user_meta' );
+				}
+				if ( (int) $current() !== (int) $attachment_id ) {
+					// The avatar was removed or replaced while the command ran.
+					return;
+				}
+				// Still the stored avatar, but it is not an image this plugin stored for this owner.
+				$found = 'not_avatar';
+			}
+			if ( 'unchecked' === $found ) {
+				$file = get_attached_file( (int) $attachment_id, true );
+				// An empty file fails the same size check and is damaged, not too large. So is a
+				// file above the plugin's own limit: no PHP setting would let it be checked.
+				$bytes = is_string( $file ) && is_file( $file ) ? (int) filesize( $file ) : 0;
+				$found = $bytes > 0 && $bytes <= Image_Processor::MAX_FILE_SIZE ? $found : 'damaged';
+			}
+			if ( 'needs_rebuild' === $found ) {
+				++$rebuildable;
+			}
+			if ( $fix && 'needs_rebuild' === $found ) {
+				$found = $state( $run( false ) );
+				// "ok" here means another request rebuilt the copies in the meantime.
+				$found = in_array( $found, array( 'fixed', 'busy', 'ok' ), true ) ? $found : 'fix_failed';
+			}
+			$record( $owner, $user_id, $login, $attachment_id, $found );
+		};
+		// A stored reference to an attachment that is gone, or is not this owner's avatar.
+		$dangling = static function ( $explicit, $migrated ) {
+			$raw = null !== $explicit ? $explicit : $migrated;
+			return is_scalar( $raw ) && (int) $raw > 0 ? (int) $raw : 0;
+		};
+		// The media item may exist and be something else, a PDF for example.
+		$lost_state = static function ( $attachment_id ) {
+			return get_post( (int) $attachment_id ) ? 'not_avatar' : 'missing_attachment';
+		};
+
+		$default_id = (int) $store->get_default_attachment_id();
+		if ( $default_id > 0 ) {
+			$check(
+				'site_default',
+				0,
+				'',
+				$default_id,
+				static function ( $dry_run ) use ( $store ) {
+					return $store->regenerate_avatar( 0, false, $dry_run );
+				},
+				static function () use ( $store ) {
+					$store->clear_option_cache( Image_Store::DEFAULT_OPTION );
+					return $store->get_default_attachment_id();
+				}
+			);
+		} else {
+			$lost = $dangling( $store->read_value( 0, '', Image_Store::DEFAULT_OPTION ), $store->read_value( 0, '', Image_Store::MIGRATED_DEFAULT_OPTION ) );
+			if ( $lost ) {
+				$record( 'site_default', 0, '', $lost, $lost_state( $lost ) );
+			}
+		}
+		$role_defaults = $store->get_role_defaults();
+		foreach ( $role_defaults as $role => $role_id ) {
+			$check(
+				'role:' . $role,
+				0,
+				'',
+				(int) $role_id,
+				static function ( $dry_run ) use ( $store, $role ) {
+					return $store->regenerate_role_default( (string) $role, false, $dry_run );
+				},
+				static function () use ( $store, $role ) {
+					$store->clear_option_cache( Image_Store::ROLE_DEFAULTS_OPTION );
+					$now = $store->get_role_defaults();
+					return isset( $now[ $role ] ) ? $now[ $role ] : 0;
+				}
+			);
+		}
+		$stored_roles = $store->read_value( 0, '', Image_Store::ROLE_DEFAULTS_OPTION );
+		foreach ( is_array( $stored_roles ) ? $stored_roles : array() as $role => $role_id ) {
+			if ( ! isset( $role_defaults[ $role ] ) && $store->is_valid_role_slug( $role ) && $dangling( $role_id, null ) ) {
+				$record( 'role:' . $role, 0, '', $dangling( $role_id, null ), $lost_state( $dangling( $role_id, null ) ) );
+			}
+		}
+		$last_id = 0;
+		$seen    = 0;
+		do {
+			$ids = $this->avatar_user_ids_batch( $last_id, 200 );
+			if ( is_wp_error( $ids ) ) {
+				\WP_CLI::error( $ids->get_error_message() );
+			}
+			$more = 200 === count( $ids );
+			foreach ( $ids as $id ) {
+				$last_id = (int) $id;
+				$user_id = $last_id;
+				$user    = get_userdata( $user_id );
+				if ( ! $user ) {
+					continue;
+				}
+				$row = $this->avatar_row( $user );
+				if ( $row['attachment_id'] && $store->is_blocked( $user_id ) ) {
+					// The store does not look at the avatar of a blocked user, so it is not "ok".
+					$record( 'user', $user_id, $row['user_login'], $row['attachment_id'], 'blocked_leftover' );
+				} elseif ( $row['attachment_id'] ) {
+					$check(
+						'user',
+						$user_id,
+						$row['user_login'],
+						$row['attachment_id'],
+						static function ( $dry_run ) use ( $store, $user_id ) {
+							return $store->regenerate_avatar( $user_id, false, $dry_run );
+						},
+						static function () use ( $store, $user_id ) {
+							return $store->get_user_attachment_id( $user_id );
+						}
+					);
+				} elseif ( ! $store->is_blocked( $user_id ) ) {
+					$lost = $dangling( $store->read_value( $user_id, Image_Store::USER_META, '' ), $store->read_value( $user_id, Image_Store::MIGRATED_USER_META, '' ) );
+					if ( $lost ) {
+						$record( 'user', $user_id, $row['user_login'], $lost, $lost_state( $lost ) );
+					}
+				}
+				++$seen;
+				if ( 0 === $seen % 50 ) {
+					Image_Store::reset_request_cache();
+					if ( function_exists( '\WP_CLI\Utils\wp_clear_object_cache' ) ) {
+						\WP_CLI\Utils\wp_clear_object_cache();
+					}
+				}
+			}
+		} while ( $more );
+
+		if ( 'count' === $format ) {
+			\WP_CLI::line( (string) $counts['problems'] );
+		} elseif ( 'json' === $format ) {
+			\WP_CLI::line( (string) wp_json_encode( array_merge( $counts, array( 'avatars' => $rows ) ) ) );
+		} elseif ( $rows ) {
+			\WP_CLI\Utils\format_items( $format, $rows, array( 'owner', 'user_id', 'user_login', 'attachment_id', 'state' ) );
+		}
+		// Warnings and errors go to the error stream, so they do not mix with JSON, CSV or the count.
+		if ( $counts['unchecked'] ) {
+			\WP_CLI::warning( sprintf( '%d avatars are larger than the upload limit of the command-line PHP and could not be checked. Raise upload_max_filesize and post_max_size for the command line and run the command again.', $counts['unchecked'] ) );
+		}
+		if ( $counts['busy'] ) {
+			\WP_CLI::warning( sprintf( '%d avatars were being changed and could not be checked. Run the command again.', $counts['busy'] ) );
+		}
+		if ( $counts['problems'] ) {
+			\WP_CLI::error( sprintf( '%1$d of %2$d avatars have a problem.%3$s', $counts['problems'], $counts['checked'], ! $fix && $rebuildable ? ' Run again with --fix to rebuild the square copies.' : '' ) );
+		}
+		if ( $counts['busy'] || $counts['unchecked'] ) {
+			// Not a clean result: a script must not read it as "everything is fine".
+			\WP_CLI::halt( 2 );
+		}
+		$this->avatar_success( $format, $counts['fixed'] ? sprintf( '%1$d avatars checked, %2$d rebuilt.', $counts['checked'], $counts['fixed'] ) : sprintf( '%d avatars checked. No problems found.', $counts['checked'] ) );
 	}
 
 	/**
